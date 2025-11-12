@@ -32,9 +32,6 @@ namespace ZenithVK::Graphics {
         void update(float deltaTime);
         void setCameraPosition(glm::vec3& newPosition);
 
-        u32 GetCurrentFps() {
-            return m_fps;
-        }
 
     private:
         /* vulkan renderer components */
@@ -64,8 +61,8 @@ namespace ZenithVK::Graphics {
         PFN_vkDeviceWaitIdle m_deviceWaitIdle = nullptr;
 
         /* current frame info */
-        u32 m_fps;
-        u32 m_totalFrameTime;
+        float m_fps;
+        float m_totalFrameTime;
     };
 }
 

@@ -5,10 +5,14 @@ import android.os.Bundle
 import androidx.activity.OnBackPressedCallback
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import com.mcdev.zenithengine.databinding.ActivityEngineVulkanRendererBinding
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class EngineVulkanRendererActivity : AppCompatActivity() {
     private lateinit var binding: ActivityEngineVulkanRendererBinding
+    private var running = true;
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -26,10 +30,22 @@ class EngineVulkanRendererActivity : AppCompatActivity() {
     override fun onPostCreate(savedInstanceState: Bundle?) {
         super.onPostCreate(savedInstanceState)
 
+        lifecycleScope.launch {
+            while (running) {
+                val fps = getCurrentFPS()
+                val frameTime = getCurrentFrameTime()
+                binding.fps.text = String.format("FPS: %.2f, FRAMETIME: %.10f", fps, frameTime)
+                delay(1000L)
+            }
+        }
+
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        running = false
     }
 
+    external fun getCurrentFPS() : Float
+    external fun getCurrentFrameTime() : Float
 }

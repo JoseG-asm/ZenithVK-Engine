@@ -16,6 +16,7 @@
 #include "graphics/driver.h"
 #include "graphics/util.h"
 
+
 ZenithVK::Graphics::Util::Log logger(ANDROID_LOG_ERROR, "ZenithVK Renderer");
 std::vector<ZenithVK::Graphics::Vertex> vertices = {
         {{-0.5f, -0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f}},
@@ -93,6 +94,8 @@ void ZenithVK::Graphics::Renderer::setCameraPosition(glm::vec3 &newPosition) {
     m_cameraPosition = newPosition;
 }
 
+float g_fps = 0;
+float g_frameTime = 0;
 void ZenithVK::Graphics::Renderer::renderer() {
     m_lastTime = std::chrono::high_resolution_clock::now();
     m_running.store(true);
@@ -125,8 +128,8 @@ void ZenithVK::Graphics::Renderer::renderer() {
             m_fps = 1.0f / delta.count();
             m_totalFrameTime = delta.count();
 
-            // write in console
-            logger >> "FPS: " >> m_fps >> "\n";
+            g_fps = m_fps;
+            g_frameTime = m_totalFrameTime;
         }
     });
 }
@@ -156,3 +159,15 @@ ZenithVK::Graphics::Renderer::~Renderer() {
     m_vulkanInstance.reset();
 }
 
+
+extern "C"
+JNIEXPORT jfloat JNICALL
+Java_com_mcdev_zenithengine_ui_activities_EngineVulkanRendererActivity_getCurrentFPS(JNIEnv *env,jobject thiz) {
+    return g_fps;
+}
+
+extern "C"
+JNIEXPORT jfloat JNICALL
+Java_com_mcdev_zenithengine_ui_activities_EngineVulkanRendererActivity_getCurrentFrameTime(JNIEnv *env,jobject thiz) {
+    return g_frameTime;
+}
