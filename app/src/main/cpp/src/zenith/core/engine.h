@@ -1,0 +1,70 @@
+#pragma once
+
+// jni/android libraries
+#include <jni.h>
+#include <android/native_window_jni.h>
+#include <android/asset_manager_jni.h>
+#include <android/log.h>
+#include <android/imagedecoder.h>
+
+// std
+#include <string>
+#include <memory>
+#include <string_view>
+#include <format>
+#include <functional>
+#include <iostream>
+#include <sys/stat.h>
+#include <fstream>
+#include <sstream>
+#include <ostream>
+#include <ranges>
+#include <stdexcept>
+#include <thread>
+#include <chrono>
+#include <dlfcn.h>
+#include <optional>
+#include <typeindex>
+#include <vector>
+#include <set>
+#include <any>
+
+// glm
+#define GLM_FORCE_RADIANS
+#define GLM_FORCE_DEPTH_ZERO_TO_ONE
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+
+// stb image loader
+#include "stb_image.h"
+
+// project
+#include "types.h"
+
+// vulkan
+#include "vulkan/vulkan.h"
+#include <vulkan/vulkan_android.h>
+
+namespace ZenithVK::Core {
+    // foward declarations
+    class Application;
+
+    class IEngine {
+    public:
+        IEngine()  = default;
+        ~IEngine() = default;
+
+        virtual void run() = 0;
+    };
+
+    class Engine : public IEngine {
+    public:
+        Engine(ANativeWindow* androidWindow);
+        ~Engine();
+
+        void run() override;
+
+    private:
+        std::unique_ptr<Application> m_applicationInstance;
+    };
+}
