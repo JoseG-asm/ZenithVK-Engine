@@ -34,7 +34,7 @@ namespace ZenithVK::Graphics {
     private:
         void createShaderModule();
 
-        VkShaderModule m_shaderModule{VK_NULL_HANDLE};
+        VkShaderModule m_shaderModule{};
         Device *m_vulkanDevice{};
 
         std::unique_ptr<AssetsManager> m_assetsManager;
@@ -69,8 +69,8 @@ namespace ZenithVK::Graphics {
             return {bindingDescription};
         };
 
-        static std::array<VkVertexInputAttributeDescription, 2> getAttributeDescriptions() {
-            std::array<VkVertexInputAttributeDescription, 2> attributeDescriptions{};
+        static std::array<VkVertexInputAttributeDescription, 3> getAttributeDescriptions() {
+            std::array<VkVertexInputAttributeDescription, 3> attributeDescriptions{};
 
             // position ATTR
             attributeDescriptions[0].binding = 0;
