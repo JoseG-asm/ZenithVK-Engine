@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-feature android:name="android.hardware.vulkan.level" android:required="false"/>
 
     <application
         android:name=".ZenithApplication"
@@ -15,11 +16,15 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.ZenithVKEngine">
         <activity
-            android:name=".ui.activities.EngineVulkanRendererActivity"
+            android:name=".ui.activities.FilamentBackendActivity"
             android:exported="false"
             android:theme="@style/Theme.ZenithVKEngine" />
         <activity
-            android:name=".MainActivity"
+            android:name=".ui.activities.ZenithBackendActivity"
+            android:exported="false"
+            android:theme="@style/Theme.ZenithVKEngine" />
+        <activity
+            android:name=".ui.main.MainActivity"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

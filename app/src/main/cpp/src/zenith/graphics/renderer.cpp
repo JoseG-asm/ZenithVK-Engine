@@ -162,12 +162,12 @@ ZenithVK::Graphics::Renderer::~Renderer() {
 
 extern "C"
 JNIEXPORT jfloat JNICALL
-Java_com_mcdev_zenithengine_ui_activities_EngineVulkanRendererActivity_getCurrentFPS(JNIEnv *env,jobject thiz) {
+Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_getCurrentFPS(JNIEnv *env, jobject thiz) {
     return g_fps;
 }
 
 extern "C"
 JNIEXPORT jfloat JNICALL
-Java_com_mcdev_zenithengine_ui_activities_EngineVulkanRendererActivity_getCurrentFrameTime(JNIEnv *env,jobject thiz) {
+Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_getCurrentFrameTime(JNIEnv *env, jobject thiz) {
     return g_frameTime;
 }

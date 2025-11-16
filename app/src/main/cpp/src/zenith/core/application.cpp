@@ -19,10 +19,3 @@ void ZenithVK::Core::Application::onCleanup() {
     // destroy renderer
     g_renderer.reset();
 }
-
-extern "C"
-JNIEXPORT void JNICALL
-Java_com_mcdev_zenithengine_engine_core_vulkan_EngineVulkanRendererSurface_updateCameraPositon(JNIEnv *env, jobject thiz, jfloat x, jfloat y, jfloat z) {
-    glm::vec3 pos{x, y, z};
-    g_renderer->setCameraPosition(pos);
-}

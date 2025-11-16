@@ -48,7 +48,7 @@ namespace ZenithVK::Graphics {
         std::unique_ptr<ZenithVK::Graphics::TextureLoader> m_textureLoaderInstance;
 
         /* entitys */
-        glm::vec3 m_cameraPosition = glm::vec3(0.0f, 0.0f, 5.0f);
+        glm::vec3 m_cameraPosition = glm::vec3(0.0f, 0.0f, 2.0f);
 
         /* render thread */
         std::thread m_renderThread;

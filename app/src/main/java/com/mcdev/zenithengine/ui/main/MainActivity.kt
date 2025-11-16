@@ -1,12 +1,11 @@
-package com.mcdev.zenithengine
+package com.mcdev.zenithengine.ui.main
 
 import android.content.Intent
 import androidx.appcompat.app.AppCompatActivity
 import android.os.Bundle
-import android.util.Log
-import android.widget.TextView
 import com.mcdev.zenithengine.databinding.ActivityMainBinding
-import com.mcdev.zenithengine.ui.activities.EngineVulkanRendererActivity
+import com.mcdev.zenithengine.ui.activities.FilamentBackendActivity
+import com.mcdev.zenithengine.ui.activities.ZenithBackendActivity
 
 class MainActivity : AppCompatActivity() {
 
@@ -19,8 +18,12 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         binding.apply {
-            buttonOpenEngineActivity.setOnClickListener {
-                startActivity(Intent(this@MainActivity, EngineVulkanRendererActivity::class.java))
+            buttonOpenZenithBackend.setOnClickListener {
+                startActivity(Intent(this@MainActivity, ZenithBackendActivity::class.java))
+            }
+
+            buttonOpenFilamentBackend.setOnClickListener {
+                startActivity(Intent(this@MainActivity, FilamentBackendActivity::class.java))
             }
         }
     }

@@ -125,7 +125,7 @@ void ZenithVK::Graphics::UniformBuffer::update(u32 currentImage, glm::vec3 camer
     Vertex::UniformBufferObject ubo{};
     auto swapChainExtent = m_vulkanSwapChain->GetSwapchainDetails().extent;
 
-    glm::vec3 scale = glm::vec3(0.5f, 0.5f, 0.5f);
+    glm::vec3 scale = glm::vec3(1.0f, 1.0f, 1.0f);
 
     ubo.model = glm::mat4(1.0f);
 
