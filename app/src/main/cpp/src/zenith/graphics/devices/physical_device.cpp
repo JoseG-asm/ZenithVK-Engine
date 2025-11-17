@@ -5,22 +5,27 @@
 
 ZenithVK::Graphics::PhysicalDevice::PhysicalDevice(VkSurfaceKHR sfc, VkInstance instance, std::vector<const char*> &extensions, VkPhysicalDeviceFeatures *features)
         : m_androidSurface(sfc), m_vulkanInstance(instance), m_physicalDeviceExtensions(extensions), m_physicalDeviceFeatures(*features) {
+    m_enumeratePhysicalDevices = (PFN_vkEnumeratePhysicalDevices) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(m_vulkanInstance, "vkEnumeratePhysicalDevices");
+    m_getPhysicalDeviceProperties = (PFN_vkGetPhysicalDeviceProperties) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(m_vulkanInstance, "vkGetPhysicalDeviceProperties");
+    m_getPhysicalDeviceFeatures = (PFN_vkGetPhysicalDeviceFeatures) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(m_vulkanInstance, "vkGetPhysicalDeviceFeatures");
+    m_getPhysicalDeviceQueueFamilyProperties = (PFN_vkGetPhysicalDeviceQueueFamilyProperties) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(m_vulkanInstance, "vkGetPhysicalDeviceQueueFamilyProperties");
+    m_getPhysicalDeviceSurfaceSupportKHR = (PFN_vkGetPhysicalDeviceSurfaceSupportKHR) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(m_vulkanInstance, "vkGetPhysicalDeviceSurfaceSupportKHR");
+    m_enumerateDeviceExtensionProperties = (PFN_vkEnumerateDeviceExtensionProperties) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(m_vulkanInstance, "vkEnumerateDeviceExtensionProperties");
+
     pickPhysicalDevice(m_physicalDevice, &m_physicalDeviceQueues);
 }
 
 void ZenithVK::Graphics::PhysicalDevice::pickPhysicalDevice(VkPhysicalDevice &pdev,
                                                             ZenithVK::Graphics::QueueFamily *queues) {
 
-    auto func = (PFN_vkEnumeratePhysicalDevices) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(
-            m_vulkanInstance, "vkEnumeratePhysicalDevices");
 
     u32 physicalDevicesCount{0};
 
-    func(m_vulkanInstance, &physicalDevicesCount, nullptr);
+    m_enumeratePhysicalDevices(m_vulkanInstance, &physicalDevicesCount, nullptr);
 
     std::vector<VkPhysicalDevice> avaibleDevices(physicalDevicesCount);
 
-    func(m_vulkanInstance, &physicalDevicesCount,
+    m_enumeratePhysicalDevices(m_vulkanInstance, &physicalDevicesCount,
          avaibleDevices.data());
 
     QueueFamily avaibleQueues{};
@@ -36,32 +41,19 @@ void ZenithVK::Graphics::PhysicalDevice::pickPhysicalDevice(VkPhysicalDevice &pd
 bool ZenithVK::Graphics::PhysicalDevice::isSuitableDevice(VkPhysicalDevice &pdev,
                                                           ZenithVK::Graphics::QueueFamily *queues) {
 
-    auto getPhysicalDeviceProperties = (PFN_vkGetPhysicalDeviceProperties) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(
-            m_vulkanInstance, "vkGetPhysicalDeviceProperties");
-
-    auto getPhysicalDeviceFeatures = (PFN_vkGetPhysicalDeviceFeatures) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(
-            m_vulkanInstance, "vkGetPhysicalDeviceFeatures");
-
     VkPhysicalDeviceProperties deviceProperties;
     VkPhysicalDeviceFeatures deviceFeatures;
 
-    getPhysicalDeviceProperties(pdev, &deviceProperties);
-    getPhysicalDeviceFeatures(pdev, &deviceFeatures);
+    m_getPhysicalDeviceProperties(pdev, &deviceProperties);
+    m_getPhysicalDeviceFeatures(pdev, &deviceFeatures);
 
     /* get family u will wanna use */
-    auto getPhysicalDeviceQueueFamilyProperties = (PFN_vkGetPhysicalDeviceQueueFamilyProperties) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(
-            m_vulkanInstance, "vkGetPhysicalDeviceQueueFamilyProperties");
-
     u32 queueFamilyCount{0};
-    getPhysicalDeviceQueueFamilyProperties(pdev, &queueFamilyCount, nullptr);
+    m_getPhysicalDeviceQueueFamilyProperties(pdev, &queueFamilyCount, nullptr);
 
     std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
 
-    getPhysicalDeviceQueueFamilyProperties(pdev, &queueFamilyCount, queueFamilies.data());
-
-
-    auto getPhysicalDeviceSurfaceSupportKHR = (PFN_vkGetPhysicalDeviceSurfaceSupportKHR) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(
-            m_vulkanInstance, "vkGetPhysicalDeviceSurfaceSupportKHR");
+    m_getPhysicalDeviceQueueFamilyProperties(pdev, &queueFamilyCount, queueFamilies.data());
 
     for (u32 i = 0; i < queueFamilyCount; ++i) {
         auto &queueFamily = queueFamilies[i];
@@ -73,7 +65,7 @@ bool ZenithVK::Graphics::PhysicalDevice::isSuitableDevice(VkPhysicalDevice &pdev
 
         // verify presentation support
         VkBool32 presentSupport = VK_FALSE;
-        getPhysicalDeviceSurfaceSupportKHR(pdev, i, m_androidSurface, &presentSupport);
+        m_getPhysicalDeviceSurfaceSupportKHR(pdev, i, m_androidSurface, &presentSupport);
 
         if (presentSupport) {
             queues->presentationFamily = i;
@@ -85,14 +77,12 @@ bool ZenithVK::Graphics::PhysicalDevice::isSuitableDevice(VkPhysicalDevice &pdev
     }
 
 
-    auto enumerateDeviceExtensionProperties = (PFN_vkEnumerateDeviceExtensionProperties) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(
-            m_vulkanInstance, "vkEnumerateDeviceExtensionProperties");
 
     u32 extensionsCount = 0;
-    enumerateDeviceExtensionProperties(pdev, nullptr, &extensionsCount, nullptr);
+    m_enumerateDeviceExtensionProperties(pdev, nullptr, &extensionsCount, nullptr);
 
     std::vector<VkExtensionProperties> extensions(extensionsCount);
-    enumerateDeviceExtensionProperties(pdev, nullptr, &extensionsCount, extensions.data());
+    m_enumerateDeviceExtensionProperties(pdev, nullptr, &extensionsCount, extensions.data());
 
 
     for (const auto &required_ext: m_physicalDeviceExtensions) {

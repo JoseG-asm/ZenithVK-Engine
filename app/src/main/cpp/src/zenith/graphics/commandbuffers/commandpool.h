@@ -2,6 +2,7 @@
 
 #include "core/engine.h"
 
+// forward declarations
 namespace ZenithVK::Graphics {
     class Device;
 }
@@ -21,6 +22,11 @@ namespace ZenithVK::Graphics {
 
         VkCommandPool m_vulkanCommandPool;
         Device* m_vulkanDevice;
+
+        // functions
+        PFN_vkDestroyCommandPool m_destroyCommandPool = nullptr;
+        PFN_vkCreateCommandPool m_createCommandPool = nullptr;
+
     };
 }
 

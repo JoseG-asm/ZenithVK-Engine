@@ -2,6 +2,7 @@
 
 #include "core/engine.h"
 
+// forward declarations
 namespace ZenithVK::Graphics {
     class AssetsManager;
     class CommandBuffer;
@@ -14,22 +15,11 @@ namespace ZenithVK::Graphics {
     class Shader {
     public:
         Shader(const std::string &shaderPath, Device *device);
-
         ~Shader();
-
-        // non copyable class
-        Shader(const Shader &) = delete;
-
-        Shader &operator=(const Shader &) = delete;
-
-        Shader(Shader &&) = default;
-
-        Shader &operator=(Shader &&) = default;
 
         VkShaderModule GetShaderModule() {
             return m_shaderModule;
         }
-
 
     private:
         void createShaderModule();
@@ -38,8 +28,14 @@ namespace ZenithVK::Graphics {
         Device *m_vulkanDevice{};
 
         std::unique_ptr<AssetsManager> m_assetsManager;
-
         std::vector<char> m_shaderCode;
+
+
+        // functions
+        PFN_vkCreateShaderModule m_createShaderModule = nullptr;
+        PFN_vkDestroyShaderModule m_destroyShaderModule = nullptr;
+        PFN_vkCmdCopyBuffer m_cmdCopyBuffer = nullptr;
+
     };
 
     struct Vertex {
@@ -106,7 +102,7 @@ namespace ZenithVK::Graphics {
 
         void allocateBuffer();
 
-        void update(u32 currentImage, glm::vec3 cameraPos);
+        void update(float deltaTime, u32 currentImage, glm::vec3 cameraPos);
 
     public:
         Device *m_vulkanDevice;
@@ -134,6 +130,9 @@ namespace ZenithVK::Graphics {
         Device *m_vulkanDevice;
         std::unique_ptr<Buffer> m_vertexStagingBuffer;
         std::unique_ptr<Buffer> m_vertexDeviceBuffer;
+
+        // functions
+        PFN_vkCmdCopyBuffer m_cmdCopyBuffer = nullptr;
     };
 
 }

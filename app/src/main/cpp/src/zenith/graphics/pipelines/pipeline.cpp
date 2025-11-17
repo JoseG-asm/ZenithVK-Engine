@@ -10,12 +10,15 @@
 
 ZenithVK::Graphics::Pipeline::Pipeline(Device *device, Swapchain *swapchain, DescriptorSet* descriptorSet,
                                        const std::string &fragShaderPath,
-                                       const std::string &vertShaderPath) : m_vulkanDevice(device),
-                                                                            m_targetSwapchain(
-                                                                                    swapchain), m_uboDescriptorSet(descriptorSet) {
+                                       const std::string &vertShaderPath) : m_vulkanDevice(device), m_targetSwapchain(swapchain), m_uboDescriptorSet(descriptorSet) {
+    m_destroyPipelineLayout = Driver::GetDriver().GetProcAddr<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout");
+    m_destroyPipeline = Driver::GetDriver().GetProcAddr<PFN_vkDestroyPipeline>("vkDestroyPipeline");
+    m_createPipelineLayout = Driver::GetDriver().GetProcAddr<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout");
+    m_createGraphicsPipelines = Driver::GetDriver().GetProcAddr<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines");
+    m_cmdBindPipeline = Driver::GetDriver().GetProcAddr<PFN_vkCmdBindPipeline>("vkCmdBindPipeline");
+
     m_fragShader = std::make_unique<Shader>(fragShaderPath, m_vulkanDevice);
     m_vertShader = std::make_unique<Shader>(vertShaderPath, m_vulkanDevice);
-
 
     createGraphicsPipeline(m_fragShader->GetShaderModule(), m_vertShader->GetShaderModule());
 }
@@ -25,15 +28,8 @@ ZenithVK::Graphics::Pipeline::~Pipeline() {
     m_vertShader.reset();
     m_fragShader.reset();
 
-    auto destroyPipelineLayout = Driver::GetDriver().GetProcAddr<PFN_vkDestroyPipelineLayout>(
-            "vkDestroyPipelineLayout");
-
-    destroyPipelineLayout(m_vulkanDevice->GetDevice(), m_vulkanPipelineLayout, nullptr);
-
-    auto destroyPipeline = Driver::GetDriver().GetProcAddr<PFN_vkDestroyPipeline>(
-            "vkDestroyPipeline");
-
-    destroyPipeline(m_vulkanDevice->GetDevice(), m_vulkanPipeline, nullptr);
+    m_destroyPipelineLayout(m_vulkanDevice->GetDevice(), m_vulkanPipelineLayout, nullptr);
+    m_destroyPipeline(m_vulkanDevice->GetDevice(), m_vulkanPipeline, nullptr);
 }
 
 void ZenithVK::Graphics::Pipeline::createGraphicsPipeline(VkShaderModule fragmentShaderModule,
@@ -41,6 +37,7 @@ void ZenithVK::Graphics::Pipeline::createGraphicsPipeline(VkShaderModule fragmen
 
     VkPipelineShaderStageCreateInfo shaderStages[2];
 
+    // vert stage
     shaderStages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     shaderStages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
     shaderStages[0].module = vertexShaderModule;
@@ -60,18 +57,13 @@ void ZenithVK::Graphics::Pipeline::createGraphicsPipeline(VkShaderModule fragmen
 
     VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
     pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-
-    // descriptor layout here
     pipelineLayoutInfo.setLayoutCount = 1;
     pipelineLayoutInfo.pSetLayouts = &m_uboDescriptorSet->GetDescriptorSetLayout();
     pipelineLayoutInfo.pushConstantRangeCount = 0;
     pipelineLayoutInfo.pPushConstantRanges = nullptr;
 
-    auto createPipelineLayout = Driver::GetDriver().GetProcAddr<PFN_vkCreatePipelineLayout>(
-            "vkCreatePipelineLayout");
-
     Graphics::Util::CHECK_VK_RESULT(
-            createPipelineLayout(m_vulkanDevice->GetDevice(), &pipelineLayoutInfo, nullptr,
+            m_createPipelineLayout(m_vulkanDevice->GetDevice(), &pipelineLayoutInfo, nullptr,
                                  &m_vulkanPipelineLayout), "pipeline layout", []() {
 
             });
@@ -194,10 +186,7 @@ void ZenithVK::Graphics::Pipeline::createGraphicsPipeline(VkShaderModule fragmen
     pipelineInfo.basePipelineIndex = -1;
     pipelineInfo.basePipelineHandle = VK_NULL_HANDLE;
 
-    auto createGraphicsPipelines = Driver::GetDriver().GetProcAddr<PFN_vkCreateGraphicsPipelines>(
-            "vkCreateGraphicsPipelines");
-
-    Graphics::Util::CHECK_VK_RESULT(createGraphicsPipelines(
+    Graphics::Util::CHECK_VK_RESULT(m_createGraphicsPipelines(
             m_vulkanDevice->GetDevice(),
             VK_NULL_HANDLE,
             1,
@@ -210,8 +199,5 @@ void ZenithVK::Graphics::Pipeline::createGraphicsPipeline(VkShaderModule fragmen
 }
 
 void ZenithVK::Graphics::Pipeline::bind(VkCommandBuffer cmd) {
-    auto cmdBindPipeline = Driver::GetDriver().GetProcAddr<PFN_vkCmdBindPipeline>(
-            "vkCmdBindPipeline");
-
-    cmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_vulkanPipeline);
+    m_cmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_vulkanPipeline);
 }

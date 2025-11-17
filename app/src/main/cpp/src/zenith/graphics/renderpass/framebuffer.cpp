@@ -9,21 +9,20 @@
 #include "graphics/util.h"
 
 ZenithVK::Graphics::Framebuffer::Framebuffer(Swapchain *chain, Device *device, DepthBuffer* depthBuffer) : m_vulkanSwapChain(chain), m_vulkanDevice(device), m_vulkanDepthBuffer(depthBuffer) {
+    m_createFramebuffer = Driver::GetDriver().GetProcAddr<PFN_vkCreateFramebuffer>("vkCreateFramebuffer");
+    m_destroyFramebuffer=  Driver::GetDriver().GetProcAddr<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer");
+
     createFramebuffers();
 }
 
 
 ZenithVK::Graphics::Framebuffer::~Framebuffer() {
-    auto destroyFramebuffer=  Driver::GetDriver().GetProcAddr<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer");
-
     for (size_t i = 0; i < m_swapChainFramebuffers.size(); ++i) {
-        destroyFramebuffer(m_vulkanDevice->GetDevice(), m_swapChainFramebuffers[i], nullptr);
+        m_destroyFramebuffer(m_vulkanDevice->GetDevice(), m_swapChainFramebuffers[i], nullptr);
     }
-
 }
 
 void ZenithVK::Graphics::Framebuffer::createFramebuffers() {
-    auto createFramebuffer = Driver::GetDriver().GetProcAddr<PFN_vkCreateFramebuffer>("vkCreateFramebuffer");
 
     auto imageCount = m_vulkanSwapChain->GetSwapchainDetails().imageCount;
     m_swapChainFramebuffers.resize(imageCount);
@@ -40,7 +39,7 @@ void ZenithVK::Graphics::Framebuffer::createFramebuffers() {
         framebufferInfo.height = swapChainExtent.height;
         framebufferInfo.layers = 1;
 
-        Util::CHECK_VK_RESULT(createFramebuffer(
+        Util::CHECK_VK_RESULT(m_createFramebuffer(
                 m_vulkanDevice->GetDevice(),
                 &framebufferInfo,
                 nullptr,

@@ -8,29 +8,28 @@
 #include "graphics/driver.h"
 #include <android/log.h>
 
-auto g_createDescriptorSetLayout = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCreateDescriptorSetLayout>(
-        "vkCreateDescriptorSetLayout");
-auto g_destroyDescriptorSetLayout = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDestroyDescriptorSetLayout>(
-        "vkDestroyDescriptorSetLayout");
-auto g_createDescriptorPool = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCreateDescriptorPool>(
-        "vkCreateDescriptorPool");
-auto g_allocateDescriptorSets = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkAllocateDescriptorSets>(
-        "vkAllocateDescriptorSets");
-auto g_destroyDescriptorPool = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDestroyDescriptorPool>(
-        "vkDestroyDescriptorPool");
-auto g_updateDescriptorSets = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkUpdateDescriptorSets>(
-        "vkUpdateDescriptorSets");
 
-ZenithVK::Graphics::DescriptorSet::DescriptorSet(ZenithVK::Graphics::Device *device, Swapchain *swapchain, UniformBuffer *uniformBuffer, TextureLoader* texture)
-        : m_vulkanDevice(device), m_vulkanSwapChain(swapchain), m_uboBuffers(uniformBuffer), m_textureLoader(texture) {
+ZenithVK::Graphics::DescriptorSet::DescriptorSet(ZenithVK::Graphics::Device *device,
+                                                 Swapchain *swapchain, UniformBuffer *uniformBuffer,
+                                                 TextureLoader *texture)
+        : m_vulkanDevice(device), m_vulkanSwapChain(swapchain), m_uboBuffers(uniformBuffer),
+          m_textureLoader(texture) {
+    m_createDescriptorSetLayout = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCreateDescriptorSetLayout>("vkCreateDescriptorSetLayout");
+    m_destroyDescriptorSetLayout = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout");
+    m_createDescriptorPool = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool");
+    m_allocateDescriptorSets = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets");
+    m_destroyDescriptorPool = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool");
+    m_updateDescriptorSets = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets");
+
+
     createDescriptorSetLayout();
     createDescriptorPool();
     createDescriptorSets();
 }
 
 ZenithVK::Graphics::DescriptorSet::~DescriptorSet() {
-    g_destroyDescriptorPool(m_vulkanDevice->GetDevice(), m_vulkanDescriptorPool, nullptr);
-    g_destroyDescriptorSetLayout(m_vulkanDevice->GetDevice(), m_vulkanDescriptorSetLayout, nullptr);
+    m_destroyDescriptorPool(m_vulkanDevice->GetDevice(), m_vulkanDescriptorPool, nullptr);
+    m_destroyDescriptorSetLayout(m_vulkanDevice->GetDevice(), m_vulkanDescriptorSetLayout, nullptr);
 }
 
 void ZenithVK::Graphics::DescriptorSet::createDescriptorSetLayout() {
@@ -54,7 +53,7 @@ void ZenithVK::Graphics::DescriptorSet::createDescriptorSetLayout() {
     layoutInfo.bindingCount = static_cast<uint32_t>(bindings.size());
     layoutInfo.pBindings = bindings.data();
 
-    g_createDescriptorSetLayout(m_vulkanDevice->GetDevice(), &layoutInfo, nullptr,
+    m_createDescriptorSetLayout(m_vulkanDevice->GetDevice(), &layoutInfo, nullptr,
                                 &m_vulkanDescriptorSetLayout);
 
 }
@@ -74,7 +73,7 @@ void ZenithVK::Graphics::DescriptorSet::createDescriptorPool() {
     poolInfo.pPoolSizes = poolSizes.data();
     poolInfo.maxSets = static_cast<uint32_t>(imageCount);
 
-    g_createDescriptorPool(m_vulkanDevice->GetDevice(), &poolInfo, nullptr,
+    m_createDescriptorPool(m_vulkanDevice->GetDevice(), &poolInfo, nullptr,
                            &m_vulkanDescriptorPool);
 
 }
@@ -90,7 +89,7 @@ void ZenithVK::Graphics::DescriptorSet::createDescriptorSets() {
     allocInfo.descriptorSetCount = static_cast<uint32_t>(imageCount);
     allocInfo.pSetLayouts = layouts.data();
 
-    g_allocateDescriptorSets(m_vulkanDevice->GetDevice(), &allocInfo,
+    m_allocateDescriptorSets(m_vulkanDevice->GetDevice(), &allocInfo,
                              m_vulkanDescriptorSets.data());
 
 
@@ -124,7 +123,7 @@ void ZenithVK::Graphics::DescriptorSet::createDescriptorSets() {
         descriptorWrites[1].descriptorCount = 1;
         descriptorWrites[1].pImageInfo = &imageInfos[i];
 
-        g_updateDescriptorSets(
+        m_updateDescriptorSets(
                 m_vulkanDevice->GetDevice(),
                 static_cast<uint32_t>(descriptorWrites.size()),
                 descriptorWrites.data(),

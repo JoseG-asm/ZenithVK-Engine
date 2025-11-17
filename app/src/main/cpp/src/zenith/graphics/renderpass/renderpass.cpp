@@ -5,16 +5,16 @@
 #include "graphics/driver.h"
 #include "graphics/util.h"
 
-ZenithVK::Graphics::Renderpass::Renderpass(ZenithVK::Graphics::Device *device,
-                                           ZenithVK::Graphics::Swapchain *swapchain, DepthBuffer* depthBuffer) : m_vulkanDevice(device), m_targetSwapchain(swapchain), m_vulkanDepthBuffer(depthBuffer) {
+ZenithVK::Graphics::Renderpass::Renderpass(ZenithVK::Graphics::Device *device, ZenithVK::Graphics::Swapchain *swapchain, DepthBuffer* depthBuffer) : m_vulkanDevice(device), m_targetSwapchain(swapchain), m_vulkanDepthBuffer(depthBuffer) {
+    m_createRenderPass = Driver::GetDriver().GetProcAddr<PFN_vkCreateRenderPass>("vkCreateRenderPass");
+    m_destroyRenderPass = Driver::GetDriver().GetProcAddr<PFN_vkDestroyRenderPass>("vkDestroyRenderPass");
+
     createRenderPass();
 }
 
 
 ZenithVK::Graphics::Renderpass::~Renderpass() {
-    auto destroyRenderPass = Driver::GetDriver().GetProcAddr<PFN_vkDestroyRenderPass>("vkDestroyRenderPass");
-
-    destroyRenderPass(m_vulkanDevice->GetDevice(), m_vulkanRenderpass, nullptr);
+    m_destroyRenderPass(m_vulkanDevice->GetDevice(), m_vulkanRenderpass, nullptr);
 }
 
 void ZenithVK::Graphics::Renderpass::createRenderPass() {
@@ -71,10 +71,5 @@ void ZenithVK::Graphics::Renderpass::createRenderPass() {
     renderPassInfo.dependencyCount = 1;
     renderPassInfo.pDependencies = &dependency;
 
-    auto createRenderPass = Driver::GetDriver().GetProcAddr<PFN_vkCreateRenderPass>("vkCreateRenderPass");
-
-    Util::CHECK_VK_RESULT(createRenderPass(m_vulkanDevice->GetDevice(), &renderPassInfo, nullptr, &m_vulkanRenderpass), "renderpass", [] () {
-
-    });
-
+    Util::CHECK_VK_RESULT(m_createRenderPass(m_vulkanDevice->GetDevice(), &renderPassInfo, nullptr, &m_vulkanRenderpass), "renderpass", [] () {});
 }

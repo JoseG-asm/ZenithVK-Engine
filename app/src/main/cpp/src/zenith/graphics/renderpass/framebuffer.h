@@ -2,6 +2,7 @@
 
 #include "core/engine.h"
 
+// forward declarations
 namespace ZenithVK::Graphics {
     class Swapchain;
     class Renderpass;
@@ -22,12 +23,14 @@ namespace ZenithVK::Graphics {
         void createFramebuffers();
 
     private:
-
         Swapchain* m_vulkanSwapChain;
         Device* m_vulkanDevice;
         DepthBuffer* m_vulkanDepthBuffer;
 
-
         std::vector<VkFramebuffer> m_swapChainFramebuffers;
+
+        // functions
+        PFN_vkCreateFramebuffer m_createFramebuffer = nullptr;
+        PFN_vkDestroyFramebuffer m_destroyFramebuffer = nullptr;
     };
 }

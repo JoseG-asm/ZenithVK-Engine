@@ -5,29 +5,22 @@
 #include "graphics/util.h"
 #include "graphics/driver.h"
 
-PFN_vkGetPhysicalDeviceFormatProperties getPhysicalDeviceFormatProperties = nullptr;
-PFN_vkCreateImageView createImageView = nullptr;
-PFN_vkDestroyImageView g_destroyImageView = nullptr;
-PFN_vkDestroyImage g_destroyImage = nullptr;
-PFN_vkFreeMemory freeMemory = nullptr;
-
 ZenithVK::Graphics::DepthBuffer::DepthBuffer(ZenithVK::Graphics::Device *device, Swapchain* swapchain)
         : m_vulkanDevice(device), m_vulkanSwapChain(swapchain)
 {
-    getPhysicalDeviceFormatProperties = Driver::GetDriver().GetProcAddr<PFN_vkGetPhysicalDeviceFormatProperties>("vkGetPhysicalDeviceFormatProperties");
-    createImageView = Driver::GetDriver().GetProcAddr<PFN_vkCreateImageView>("vkCreateImageView");
-
-    g_destroyImageView = Driver::GetDriver().GetProcAddr<PFN_vkDestroyImageView>("vkDestroyImageView");
-    g_destroyImage = Driver::GetDriver().GetProcAddr<PFN_vkDestroyImage>("vkDestroyImage");
-    freeMemory = Driver::GetDriver().GetProcAddr<PFN_vkFreeMemory>("vkFreeMemory");
+    m_getPhysicalDeviceFormatProperties = Driver::GetDriver().GetProcAddr<PFN_vkGetPhysicalDeviceFormatProperties>("vkGetPhysicalDeviceFormatProperties");
+    m_createImageView = Driver::GetDriver().GetProcAddr<PFN_vkCreateImageView>("vkCreateImageView");
+    m_destroyImageView = Driver::GetDriver().GetProcAddr<PFN_vkDestroyImageView>("vkDestroyImageView");
+    m_destroyImage = Driver::GetDriver().GetProcAddr<PFN_vkDestroyImage>("vkDestroyImage");
+    m_freeMemory = Driver::GetDriver().GetProcAddr<PFN_vkFreeMemory>("vkFreeMemory");
 
     createDepthResources();
 }
 
 ZenithVK::Graphics::DepthBuffer::~DepthBuffer() {
-    g_destroyImageView(m_vulkanDevice->GetDevice(), m_depthImageView, nullptr);
-    g_destroyImage(m_vulkanDevice->GetDevice(), m_depthImage, nullptr);
-    freeMemory(m_vulkanDevice->GetDevice(), m_depthImageMemory, nullptr);
+    m_destroyImageView(m_vulkanDevice->GetDevice(), m_depthImageView, nullptr);
+    m_destroyImage(m_vulkanDevice->GetDevice(), m_depthImage, nullptr);
+    m_freeMemory(m_vulkanDevice->GetDevice(), m_depthImageMemory, nullptr);
 }
 
 
@@ -36,7 +29,7 @@ void ZenithVK::Graphics::DepthBuffer::createDepthResources() {
      auto findSupportedFormat = [&] (const std::vector<VkFormat>& candidates, VkImageTiling tiling, VkFormatFeatureFlags features) -> VkFormat {
         for (VkFormat format : candidates) {
             VkFormatProperties props;
-            getPhysicalDeviceFormatProperties(m_vulkanDevice->GetPhysicalDevice(), format, &props);
+            m_getPhysicalDeviceFormatProperties(m_vulkanDevice->GetPhysicalDevice(), format, &props);
 
             if (tiling == VK_IMAGE_TILING_LINEAR && (props.linearTilingFeatures & features) == features) {
                 return format;
@@ -73,7 +66,7 @@ void ZenithVK::Graphics::DepthBuffer::createDepthResources() {
     viewInfo.subresourceRange.baseArrayLayer = 0;
     viewInfo.subresourceRange.layerCount = 1;
 
-    Util::CHECK_VK_RESULT(createImageView(m_vulkanDevice->GetDevice(), &viewInfo, nullptr, &m_depthImageView), "depth image view", [] () {});
+    Util::CHECK_VK_RESULT(m_createImageView(m_vulkanDevice->GetDevice(), &viewInfo, nullptr, &m_depthImageView), "depth image view", [] () {});
 
     m_vulkanSwapChain->transitionImageLayout(m_depthImage, m_depthFormat, VK_IMAGE_LAYOUT_UNDEFINED,
                           VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);

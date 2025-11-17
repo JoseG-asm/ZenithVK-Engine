@@ -2,7 +2,7 @@
 
 #include "core/engine.h"
 
-// forward declaration
+// forward declarations
 namespace ZenithVK::Graphics {
     class Device;
     class Swapchain;
@@ -27,6 +27,10 @@ namespace ZenithVK::Graphics {
         DepthBuffer* m_vulkanDepthBuffer;
 
         VkRenderPass m_vulkanRenderpass;
+
+        // functions
+        PFN_vkCreateRenderPass m_createRenderPass = nullptr;
+        PFN_vkDestroyRenderPass m_destroyRenderPass = nullptr;
     };
 }
 

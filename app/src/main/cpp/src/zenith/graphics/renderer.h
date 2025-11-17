@@ -20,7 +20,6 @@ namespace ZenithVK::Graphics {
     class TextureLoader;
 }
 
-
 namespace ZenithVK::Graphics {
     class Renderer {
     public:
@@ -47,8 +46,8 @@ namespace ZenithVK::Graphics {
         std::unique_ptr<ZenithVK::Graphics::DescriptorSet> m_descriptorSetsInstance;
         std::unique_ptr<ZenithVK::Graphics::TextureLoader> m_textureLoaderInstance;
 
-        /* entitys */
-        glm::vec3 m_cameraPosition = glm::vec3(0.0f, 0.0f, 2.0f);
+        /* entity's */
+        glm::vec3 m_cameraPosition = glm::vec3(2.0f, 2.0f, 2.0f);
 
         /* render thread */
         std::thread m_renderThread;
@@ -63,6 +62,9 @@ namespace ZenithVK::Graphics {
         /* current frame info */
         float m_fps;
         float m_totalFrameTime;
+
+        // swapchain current image index
+        u32 m_swapChainImageIndex = 0;
     };
 }
 

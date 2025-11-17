@@ -3,8 +3,6 @@
 #include "core/engine.h"
 
 namespace ZenithVK::Graphics {
-
-
     class Driver {
     public:
         Driver();
@@ -43,6 +41,5 @@ namespace ZenithVK::Graphics {
 
     private:
         void *m_libraryHandle = nullptr;
-
     };
 }

@@ -5,16 +5,19 @@
 ZenithVK::Graphics::Instance::Instance(bool enableVulkanValidationLayers)
         : m_enableVulkanValidationLayers(enableVulkanValidationLayers) {
     createInstance();
+
+    // retrieve debug ext functions
+    m_destroyDebugUtilsMessengerEXT = (PFN_vkDestroyDebugUtilsMessengerEXT) Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(
+            m_vulkanInstance, "vkDestroyDebugUtilsMessengerEXT");
+    m_createDebugUtilsMessengerEXT = (PFN_vkCreateDebugUtilsMessengerEXT) Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(
+            m_vulkanInstance, "vkCreateDebugUtilsMessengerEXT");
+
     setupDebugMessenger();
 }
 
 ZenithVK::Graphics::Instance::~Instance() {
     if (m_enableVulkanValidationLayers) {
-        auto func = (PFN_vkDestroyDebugUtilsMessengerEXT) Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(
-                m_vulkanInstance, "vkDestroyDebugUtilsMessengerEXT");
-        if (func != nullptr) {
-            func(m_vulkanInstance, m_debugMessenger, nullptr);
-        }
+        m_destroyDebugUtilsMessengerEXT(m_vulkanInstance, m_debugMessenger, nullptr);
     }
 
     auto func = (PFN_vkDestroyInstance) Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(
@@ -31,23 +34,20 @@ VkBool32 ZenithVK::Graphics::Instance::DebugCallback::debugCallback(
         const VkDebugUtilsMessengerCallbackDataEXT *pCallbackData,
         void *pUserData) {
 
-    const char* typeString = "UNKNOWN_TYPE";
-    const char* severityString = "UNKNOWN_SEVERITY";
+    const char *typeString = "UNKNOWN_TYPE";
+    const char *severityString = "UNKNOWN_SEVERITY";
     android_LogPriority priority = ANDROID_LOG_UNKNOWN;
 
     if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT) {
         severityString = "VERBOSE";
         priority = ANDROID_LOG_DEBUG;
-    }
-    else if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT) {
+    } else if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT) {
         severityString = "INFO";
         priority = ANDROID_LOG_INFO;
-    }
-    else if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
+    } else if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
         severityString = "WARNING";
         priority = ANDROID_LOG_WARN;
-    }
-    else if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
+    } else if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
         severityString = "ERROR";
         priority = ANDROID_LOG_ERROR;
     }
@@ -71,7 +71,7 @@ VkBool32 ZenithVK::Graphics::Instance::DebugCallback::debugCallback(
                         pCallbackData->messageIdNumber,
                         pCallbackData->pMessage,
                         pCallbackData->pObjects
-                        );
+    );
 
     return VK_FALSE;
 }
@@ -151,31 +151,17 @@ void ZenithVK::Graphics::Instance::createInstance() {
         createInfo.enabledLayerCount = 0;
     }
 
-    VkResult ret = Driver::GetDriver().m_globalFunctions.g_createInstance(&createInfo, nullptr, &m_vulkanInstance);
-    Util::CHECK_VK_RESULT(
-            ret, "instance", []() {
-                // dont use extra block here
-            });
+    VkResult ret = Driver::GetDriver().m_globalFunctions.g_createInstance(&createInfo, nullptr,
+                                                                          &m_vulkanInstance);
+    Util::CHECK_VK_RESULT(ret, "instance", []() {});
 
 }
 
 void ZenithVK::Graphics::Instance::setupDebugMessenger() {
-    VkResult ret{VK_ERROR_EXTENSION_NOT_PRESENT};
-
     if (!m_enableVulkanValidationLayers) return;
 
     VkDebugUtilsMessengerCreateInfoEXT createInfo{};
     populateDebugMessengerCreateInfo(createInfo);
 
-    auto func = (PFN_vkCreateDebugUtilsMessengerEXT) Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(
-            m_vulkanInstance,
-            "vkCreateDebugUtilsMessengerEXT");
-    if (func != nullptr) {
-        Util::CHECK_VK_RESULT(func(m_vulkanInstance, &createInfo, nullptr, &m_debugMessenger),
-                              "debug messenger", []() {
-                    // dont use extra block here
-                });
-    }
-
-
+    Util::CHECK_VK_RESULT(m_createDebugUtilsMessengerEXT(m_vulkanInstance, &createInfo, nullptr,&m_debugMessenger),"debug messenger", []() {});
 }

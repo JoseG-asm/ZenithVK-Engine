@@ -2,6 +2,7 @@
 
 #include "core/engine.h"
 
+// forward declarations
 namespace ZenithVK::Graphics {
     class Device;
     class Swapchain;
@@ -37,5 +38,13 @@ namespace ZenithVK::Graphics {
         std::vector<VkDescriptorSet> m_vulkanDescriptorSets;
 
         UniformBuffer* m_uboBuffers;
+
+        // functions
+        PFN_vkCreateDescriptorSetLayout m_createDescriptorSetLayout = nullptr;
+        PFN_vkDestroyDescriptorSetLayout m_destroyDescriptorSetLayout = nullptr;
+        PFN_vkCreateDescriptorPool m_createDescriptorPool = nullptr;
+        PFN_vkAllocateDescriptorSets m_allocateDescriptorSets = nullptr;
+        PFN_vkDestroyDescriptorPool m_destroyDescriptorPool = nullptr;
+        PFN_vkUpdateDescriptorSets m_updateDescriptorSets = nullptr;
     };
 }

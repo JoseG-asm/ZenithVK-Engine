@@ -2,6 +2,7 @@
 
 #include "core/engine.h"
 
+// forward declarations
 namespace ZenithVK::Graphics {
     class Shader;
     class Device;
@@ -31,12 +32,6 @@ namespace ZenithVK::Graphics {
         Pipeline(Device* device, Swapchain* swapchain, DescriptorSet* descriptorSet, const std::string& fragShaderPath, const std::string& vertShaderPath);
         ~Pipeline();
 
-        // non copyable
-        Pipeline(const Pipeline&) = delete;
-        Pipeline& operator=(const Pipeline&) = delete;
-        Pipeline(Pipeline&&) = default;
-        Pipeline& operator=(Pipeline&&) = default;
-
         VkPipelineLayout& GetPipelineLayout() {
             return m_vulkanPipelineLayout;
         }
@@ -47,6 +42,7 @@ namespace ZenithVK::Graphics {
 
     private:
         Device* m_vulkanDevice;
+        Swapchain* m_targetSwapchain;
 
         VkPipeline m_vulkanPipeline;
         VkPipelineLayout m_vulkanPipelineLayout;
@@ -57,7 +53,13 @@ namespace ZenithVK::Graphics {
         std::unique_ptr<Shader> m_fragShader;
         std::unique_ptr<Shader> m_vertShader;
 
-        Swapchain* m_targetSwapchain;
+
+        // functions
+        PFN_vkDestroyPipelineLayout m_destroyPipelineLayout = nullptr;
+        PFN_vkDestroyPipeline m_destroyPipeline = nullptr;
+        PFN_vkCreatePipelineLayout m_createPipelineLayout = nullptr;
+        PFN_vkCreateGraphicsPipelines m_createGraphicsPipelines = nullptr;
+        PFN_vkCmdBindPipeline m_cmdBindPipeline = nullptr;
     };
 
 }

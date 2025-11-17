@@ -2,6 +2,7 @@
 
 #include "core/engine.h"
 
+// forward declarations
 namespace ZenithVK::Graphics {
     class Device;
     class Buffer;
@@ -52,6 +53,7 @@ namespace ZenithVK::Graphics {
         // sampler
         std::unique_ptr<Sampler2D> m_textureSampler;
         VkSampler m_textureSamplerBase;
+
         // functions
         PFN_vkDestroyImage m_destroyImage = nullptr;
         PFN_vkFreeMemory m_freeMemory = nullptr;

@@ -16,6 +16,7 @@ namespace ZenithVK::Graphics {
 }
 
 namespace ZenithVK::Graphics {
+
     struct SwapchainInfo {
         VkSurfaceCapabilitiesKHR capabilities;
 
@@ -77,12 +78,6 @@ namespace ZenithVK::Graphics {
         Device *m_vulkanDevice;
         Android::Surface *m_vulkanAndroidSurface;
 
-
-        // single buffering mode
-       // VkSemaphore imageAvailableSemaphore;
-       // VkSemaphore renderFinishedSemaphore;
-       // VkFence inFlightFence;
-
         // double buffering mode
         const u32 MAX_FRAMES_IN_FLIGHT = 2;
 
@@ -112,5 +107,31 @@ namespace ZenithVK::Graphics {
 
         // depth buffer
         std::unique_ptr<DepthBuffer> m_depthBuffer;
+
+        // functions
+        PFN_vkQueueSubmit m_queueSubmit = nullptr;
+        PFN_vkQueuePresentKHR m_queuePresentKHR = nullptr;
+        PFN_vkAcquireNextImageKHR m_acquireNextImageKHR = nullptr;
+        PFN_vkWaitForFences m_waitForFences = nullptr;
+        PFN_vkResetFences m_resetFences = nullptr;
+        PFN_vkGetPhysicalDeviceMemoryProperties m_getPhysicalDeviceMemoryProperties = nullptr;
+        PFN_vkGetImageMemoryRequirements m_getImageMemoryRequirements = nullptr;
+        PFN_vkCreateImage m_createImage = nullptr;
+        PFN_vkAllocateMemory m_allocateMemory = nullptr;
+        PFN_vkCmdPipelineBarrier m_cmdPipelineBarrier = nullptr;
+        PFN_vkBindImageMemory m_bindImageMemory = nullptr;
+        PFN_vkCmdCopyBufferToImage m_cmdCopyBufferToImage = nullptr;
+        PFN_vkCreateSwapchainKHR m_createSwapchainKHR = nullptr;
+        PFN_vkCreateImageView m_createImageView = nullptr;
+        PFN_vkGetSwapchainImagesKHR m_getSwapchainImagesKHR = nullptr;
+        PFN_vkDestroySwapchainKHR m_destroySwapchainKHR = nullptr;
+        PFN_vkDestroyImageView m_destroyImageView = nullptr;
+        PFN_vkDestroySemaphore m_destroySemaphore = nullptr;
+        PFN_vkCreateSemaphore m_createSemaphore = nullptr;
+        PFN_vkCreateFence m_createFence = nullptr;
+        PFN_vkDestroyFence m_destroyFence = nullptr;
+        PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR m_getPhysicalDeviceSurfaceCapabilitiesKHR = nullptr;
+        PFN_vkGetPhysicalDeviceSurfaceFormatsKHR m_getPhysicalDeviceSurfaceFormatsKHR = nullptr;
+        PFN_vkGetPhysicalDeviceSurfacePresentModesKHR m_getPhysicalDeviceSurfacePresentModesKHR = nullptr;
     };
 }

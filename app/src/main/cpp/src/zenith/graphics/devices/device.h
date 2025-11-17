@@ -46,5 +46,10 @@ namespace ZenithVK::Graphics {
 
         std::optional<u32> queueGraphicsIndex;
         std::optional<u32> queuePresentationIndex;
+
+        // functions
+        PFN_vkCreateDevice m_createDevice = nullptr;
+        PFN_vkDestroyDevice m_destroyDevice = nullptr;
+        PFN_vkGetDeviceQueue m_getDeviceQueue = nullptr;
     };
 }

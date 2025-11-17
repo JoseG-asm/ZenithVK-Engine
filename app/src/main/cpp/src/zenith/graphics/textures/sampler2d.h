@@ -2,6 +2,7 @@
 
 #include "core/engine.h"
 
+// forward declarations
 namespace ZenithVK::Graphics {
     class Device;
 }
@@ -22,7 +23,6 @@ namespace ZenithVK::Graphics {
         VkSampler m_vulkanSampler;
 
         // functions
-
         PFN_vkCreateSampler m_createSampler  = nullptr;
         PFN_vkDestroySampler m_destroySampler = nullptr;
     };

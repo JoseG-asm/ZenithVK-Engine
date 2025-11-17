@@ -2,6 +2,7 @@
 
 #include "core/engine.h"
 
+// forward declarations
 namespace ZenithVK::Graphics {
     class Device;
     class Swapchain;
@@ -33,5 +34,12 @@ namespace ZenithVK::Graphics {
         VkImage m_depthImage;
         VkDeviceMemory m_depthImageMemory;
         VkImageView m_depthImageView;
+
+        // functions
+        PFN_vkGetPhysicalDeviceFormatProperties m_getPhysicalDeviceFormatProperties = nullptr;
+        PFN_vkCreateImageView m_createImageView = nullptr;
+        PFN_vkDestroyImageView m_destroyImageView = nullptr;
+        PFN_vkDestroyImage m_destroyImage = nullptr;
+        PFN_vkFreeMemory m_freeMemory = nullptr;
     };
 }

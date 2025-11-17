@@ -59,6 +59,15 @@ namespace ZenithVK::Graphics {
 
         std::vector<const char*> m_physicalDeviceExtensions;
         VkPhysicalDeviceFeatures m_physicalDeviceFeatures;
+
+        // functions
+        PFN_vkEnumeratePhysicalDevices m_enumeratePhysicalDevices = nullptr;
+        PFN_vkGetPhysicalDeviceProperties m_getPhysicalDeviceProperties = nullptr;
+        PFN_vkGetPhysicalDeviceFeatures m_getPhysicalDeviceFeatures = nullptr;
+        PFN_vkGetPhysicalDeviceQueueFamilyProperties m_getPhysicalDeviceQueueFamilyProperties = nullptr;
+        PFN_vkGetPhysicalDeviceSurfaceSupportKHR m_getPhysicalDeviceSurfaceSupportKHR = nullptr;
+        PFN_vkEnumerateDeviceExtensionProperties m_enumerateDeviceExtensionProperties = nullptr;
+
     };
 
 }

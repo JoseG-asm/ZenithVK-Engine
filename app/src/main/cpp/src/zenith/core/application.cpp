@@ -19,3 +19,4 @@ void ZenithVK::Core::Application::onCleanup() {
     // destroy renderer
     g_renderer.reset();
 }
+

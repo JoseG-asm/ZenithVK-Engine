@@ -79,7 +79,7 @@ class ZenithBackendActivity : AppCompatActivity() {
             while (running.acquire) {
                 val fps = getCurrentFPS()
                 val frameTime = getCurrentFrameTime()
-                binding.fps.text = String.format("FPS: %.2f, FRAMETIME: %.10f", fps, frameTime)
+
                 delay(1000L)
             }
         }

@@ -19,10 +19,10 @@
 
 ZenithVK::Graphics::Util::Log logger(ANDROID_LOG_ERROR, "ZenithVK Renderer");
 std::vector<ZenithVK::Graphics::Vertex> vertices = {
-        {{-0.5f, -0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f}},
-        {{0.5f,  -0.5f, 0.0f}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f}},
-        {{-0.5f, 0.5f,  0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}},
-        {{0.5f,  0.5f,  0.0f}, {1.0f, 1.0f, 1.0f}, {1.0f, 0.0f}}
+        {{-0.5f, -0.5f, 0.5f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f}},
+        {{0.5f,  -0.5f, 0.5f}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f}},
+        {{-0.5f, 0.5f,  0.5f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}},
+        {{0.5f,  0.5f,  0.5f}, {1.0f, 1.0f, 1.0f}, {1.0f, 0.0f}},
 };
 
 ZenithVK::Graphics::Renderer::Renderer(ANativeWindow *window) : m_running(false) {
@@ -102,27 +102,23 @@ void ZenithVK::Graphics::Renderer::renderer() {
     m_renderThread = std::thread([this] {
         while (m_running.load()) {
             // draw frame
-            u32 imageIndex;
 
             // get free image to render
-            m_vulkanSwapchainInstance->acquireNextImage(&imageIndex);
+            m_vulkanSwapchainInstance->acquireNextImage(&m_swapChainImageIndex);
 
             // update camera pos
-            m_uniformBufferInstance->update(imageIndex, m_cameraPosition);
+            m_uniformBufferInstance->update(m_lastTime.time_since_epoch().count() * 0.5f, m_swapChainImageIndex, m_cameraPosition);
 
             // get pre recorded command buffer to submit
-            auto cmdFrame = m_vulkanCommandBufferInstance->GetCommandBuffer(imageIndex);
+            auto cmdFrame = m_vulkanCommandBufferInstance->GetCommandBuffer(m_swapChainImageIndex);
 
             // submit work to gpu
-            m_vulkanSwapchainInstance->submitCommandBuffer(&cmdFrame, &imageIndex);
+            m_vulkanSwapchainInstance->submitCommandBuffer(&cmdFrame, &m_swapChainImageIndex);
 
             // delta time deviation
             auto now = std::chrono::high_resolution_clock::now();
             std::chrono::duration<float> delta = now - m_lastTime;
             m_lastTime = now;
-
-            // update renderer
-            update(delta.count());
 
             // update frame metrics
             m_fps = 1.0f / delta.count();
@@ -130,6 +126,8 @@ void ZenithVK::Graphics::Renderer::renderer() {
 
             g_fps = m_fps;
             g_frameTime = m_totalFrameTime;
+
+            logger >> "FPS: " >> g_fps >> "FRAMETIME" >> g_frameTime >> "\n";
         }
     });
 }
@@ -162,12 +160,12 @@ ZenithVK::Graphics::Renderer::~Renderer() {
 
 extern "C"
 JNIEXPORT jfloat JNICALL
-Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_getCurrentFPS(JNIEnv *env, jobject thiz) {
+Java_com_mcdev_zenithengine_ui_activities_EngineVulkanRendererActivity_getCurrentFPS(JNIEnv *env,jobject thiz) {
     return g_fps;
 }
 
 extern "C"
 JNIEXPORT jfloat JNICALL
-Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_getCurrentFrameTime(JNIEnv *env, jobject thiz) {
+Java_com_mcdev_zenithengine_ui_activities_EngineVulkanRendererActivity_getCurrentFrameTime(JNIEnv *env,jobject thiz) {
     return g_frameTime;
 }

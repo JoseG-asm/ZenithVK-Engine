@@ -45,5 +45,8 @@ namespace ZenithVK::Graphics {
         /* if u wanna use the validation vulkan layers */
         bool m_enableVulkanValidationLayers{false};
 
+        // functions
+        PFN_vkDestroyDebugUtilsMessengerEXT m_destroyDebugUtilsMessengerEXT = nullptr;
+        PFN_vkCreateDebugUtilsMessengerEXT m_createDebugUtilsMessengerEXT = nullptr;
     };
 }

@@ -8,15 +8,15 @@
 
 ZenithVK::Graphics::Device::Device(PhysicalDevice *physicalDevice, VkInstance instance)
         : m_physicalDevice(physicalDevice), m_vulkanInstance(instance) {
+    m_createDevice = (PFN_vkCreateDevice) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(m_vulkanInstance, "vkCreateDevice");
+    m_destroyDevice = (PFN_vkDestroyDevice) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(m_vulkanInstance, "vkDestroyDevice");
+    m_getDeviceQueue = Driver::GetDriver().GetProcAddr<PFN_vkGetDeviceQueue>("vkGetDeviceQueue");
+
     createLogicalDevice();
 }
 
 ZenithVK::Graphics::Device::~Device() {
-    auto destroyDevice = (PFN_vkDestroyDevice) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(
-            m_vulkanInstance, "vkDestroyDevice");
-
-    destroyDevice(m_vulkanDevice, nullptr);
-
+    m_destroyDevice(m_vulkanDevice, nullptr);
 }
 
 void ZenithVK::Graphics::Device::createLogicalDevice() {
@@ -56,23 +56,16 @@ void ZenithVK::Graphics::Device::createLogicalDevice() {
     createInfo.enabledExtensionCount = static_cast<u32>(extensions.size());
     createInfo.ppEnabledExtensionNames = extensions.data();
 
-    auto createDevice = (PFN_vkCreateDevice) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(
-            m_vulkanInstance, "vkCreateDevice");
-
-    Util::CHECK_VK_RESULT(createDevice(m_physicalDevice->GetPhysicalDevice(), &createInfo, nullptr,
+    Util::CHECK_VK_RESULT(m_createDevice(m_physicalDevice->GetPhysicalDevice(), &createInfo, nullptr,
                                        &m_vulkanDevice), "device", []() {
 
     });
 
-    auto getDeviceQueue = Driver::GetDriver().GetProcAddr<PFN_vkGetDeviceQueue>("vkGetDeviceQueue");
-
-    // get device queues
-
     // graphics
-    getDeviceQueue(m_vulkanDevice, m_physicalDevice->GetQueueIndex().graphicsFamily.value(), 0,
+    m_getDeviceQueue(m_vulkanDevice, m_physicalDevice->GetQueueIndex().graphicsFamily.value(), 0,
                    &std::get<0>(m_deviceQueues));
     // presentation
-    getDeviceQueue(m_vulkanDevice, m_physicalDevice->GetQueueIndex().presentationFamily.value(), 0,
+    m_getDeviceQueue(m_vulkanDevice, m_physicalDevice->GetQueueIndex().presentationFamily.value(), 0,
                    &std::get<1>(m_deviceQueues));
 
 }

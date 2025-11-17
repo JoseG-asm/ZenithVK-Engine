@@ -8,10 +8,10 @@
 #include "graphics/util.h"
 #include "graphics/driver.h"
 
-PFN_vkCmdCopyBuffer g_cmdCopyBuffer = nullptr;
-
 ZenithVK::Graphics::Shader::Shader(const std::string &shaderPath, Device* device) : m_vulkanDevice(device) {
-    g_cmdCopyBuffer = Driver::GetDriver().GetProcAddr<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
+    m_cmdCopyBuffer = Driver::GetDriver().GetProcAddr<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
+    m_createShaderModule = Driver::GetDriver().GetProcAddr<PFN_vkCreateShaderModule>("vkCreateShaderModule");
+    m_destroyShaderModule = Driver::GetDriver().GetProcAddr<PFN_vkDestroyShaderModule>("vkDestroyShaderModule");
 
     m_assetsManager = std::make_unique<Graphics::AssetsManager>();
     m_shaderCode = m_assetsManager->readAssetFile(shaderPath);
@@ -20,11 +20,7 @@ ZenithVK::Graphics::Shader::Shader(const std::string &shaderPath, Device* device
 }
 
 ZenithVK::Graphics::Shader::~Shader() {
-    auto destroyShaderModule = Driver::GetDriver().GetProcAddr<PFN_vkDestroyShaderModule>("vkDestroyShaderModule");
-
-    if (destroyShaderModule && m_shaderModule != VK_NULL_HANDLE && m_vulkanDevice->GetDevice() != VK_NULL_HANDLE) {
-        destroyShaderModule(m_vulkanDevice->GetDevice(), m_shaderModule, nullptr);
-    }
+    m_destroyShaderModule(m_vulkanDevice->GetDevice(), m_shaderModule, nullptr);
 }
 
 void ZenithVK::Graphics::Shader::createShaderModule() {
@@ -33,17 +29,12 @@ void ZenithVK::Graphics::Shader::createShaderModule() {
     createInfo.codeSize = static_cast<size_t>(m_shaderCode.size());
     createInfo.pCode = reinterpret_cast<const uint32_t*>(m_shaderCode.data());
 
-
-    auto createShaderModule = Driver::GetDriver().GetProcAddr<PFN_vkCreateShaderModule>("vkCreateShaderModule");
-
-    Util::CHECK_VK_RESULT(createShaderModule(m_vulkanDevice->GetDevice(), &createInfo, nullptr, &m_shaderModule), "shader", [] () {
-
-    });
-
+    Util::CHECK_VK_RESULT(m_createShaderModule(m_vulkanDevice->GetDevice(), &createInfo, nullptr, &m_shaderModule), "shader", [] () {});
 }
 
-ZenithVK::Graphics::VertexBuffer::VertexBuffer(Device* device, const std::vector<Vertex>& vertices) : m_vulkanDevice(device), m_verticesReference(vertices) {
 
+ZenithVK::Graphics::VertexBuffer::VertexBuffer(Device* device, const std::vector<Vertex>& vertices) : m_vulkanDevice(device), m_verticesReference(vertices) {
+    m_cmdCopyBuffer = Driver::GetDriver().GetProcAddr<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
 }
 
 ZenithVK::Graphics::VertexBuffer::~VertexBuffer() {
@@ -88,9 +79,10 @@ void ZenithVK::Graphics::VertexBuffer::copyStagingToDeviceBuffer(
     copyRegion.dstOffset = 0;
     copyRegion.size = copySize;
 
-    g_cmdCopyBuffer(copyOperation, m_vertexStagingBuffer->GetBuffer(), m_vertexDeviceBuffer->GetBuffer(), 1, &copyRegion);
+    m_cmdCopyBuffer(copyOperation, m_vertexStagingBuffer->GetBuffer(), m_vertexDeviceBuffer->GetBuffer(), 1, &copyRegion);
     oneShotCmdBufferToCopy->endSingleTimeCommands(copyOperation);
 }
+
 
 ZenithVK::Graphics::UniformBuffer::UniformBuffer(ZenithVK::Graphics::Device *device,
                                                  ZenithVK::Graphics::Swapchain *swapchain) : m_vulkanDevice(device), m_vulkanSwapChain(swapchain) {
@@ -118,25 +110,14 @@ void ZenithVK::Graphics::UniformBuffer::allocateBuffer() {
     }
 }
 
-#include <glm/glm.hpp>
-#include <glm/gtc/matrix_transform.hpp>
-
-void ZenithVK::Graphics::UniformBuffer::update(u32 currentImage, glm::vec3 cameraPos) {
+void ZenithVK::Graphics::UniformBuffer::update(float deltaTime, u32 currentImage, glm::vec3 cameraPos) {
     Vertex::UniformBufferObject ubo{};
     auto swapChainExtent = m_vulkanSwapChain->GetSwapchainDetails().extent;
 
-    glm::vec3 scale = glm::vec3(1.0f, 1.0f, 1.0f);
-
-    ubo.model = glm::mat4(1.0f);
-
-    ubo.model = glm::scale(ubo.model, scale);
+    ubo.model = glm::rotate(glm::mat4(1.0f), deltaTime * glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
 
 
-    ubo.view = glm::lookAt(
-            cameraPos,
-            glm::vec3(0.0f, 0.0f, 0.0f),
-            glm::vec3(0.0f, 1.0f, 0.0f)
-    );
+    ubo.view = glm::lookAt(cameraPos, glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
 
     float aspect = static_cast<float>(swapChainExtent.width) /
                    static_cast<float>(swapChainExtent.height);

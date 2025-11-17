@@ -9,26 +9,21 @@
 #include "graphics/driver.h"
 #include "graphics/util.h"
 
-PFN_vkAllocateCommandBuffers allocateCommandBuffers = nullptr;
-PFN_vkQueueSubmit queueSubmit = nullptr;
-PFN_vkWaitForFences waitForFences = nullptr;
-PFN_vkResetFences resetFences = nullptr;
-
-auto beginCommandBuffer = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer");
-auto endCommandBuffer = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkEndCommandBuffer>("vkEndCommandBuffer");
-auto cmdEndRenderPass = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdEndRenderPass>("vkCmdEndRenderPass");
-auto freeCommandBuffers = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkFreeCommandBuffers>("vkFreeCommandBuffers");
-auto createFence = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCreateFence>("vkCreateFence");
-auto cmdBindVertexBuffers = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdBindVertexBuffers>("vkCmdBindVertexBuffers");
-auto destroyFence = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDestroyFence>("vkDestroyFence");
-auto cmdBindDescriptorSets = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets");
-
 ZenithVK::Graphics::CommandBuffer::CommandBuffer(ZenithVK::Graphics::Device *device)
         : m_vulkanDevice(device)  {
-    allocateCommandBuffers = Driver::GetDriver().GetProcAddr<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers");
-    queueSubmit = Driver::GetDriver().GetProcAddr<PFN_vkQueueSubmit>("vkQueueSubmit");
-    waitForFences = Driver::GetDriver().GetProcAddr<PFN_vkWaitForFences>("vkWaitForFences");
-    resetFences = Driver::GetDriver().GetProcAddr<PFN_vkResetFences>("vkResetFences");
+    m_allocateCommandBuffers = Driver::GetDriver().GetProcAddr<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers");
+    m_queueSubmit = Driver::GetDriver().GetProcAddr<PFN_vkQueueSubmit>("vkQueueSubmit");
+    m_waitForFences = Driver::GetDriver().GetProcAddr<PFN_vkWaitForFences>("vkWaitForFences");
+    m_resetFences = Driver::GetDriver().GetProcAddr<PFN_vkResetFences>("vkResetFences");
+    m_beginCommandBuffer = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer");
+    m_endCommandBuffer = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkEndCommandBuffer>("vkEndCommandBuffer");
+    m_cmdEndRenderPass = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdEndRenderPass>("vkCmdEndRenderPass");
+    m_freeCommandBuffers = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkFreeCommandBuffers>("vkFreeCommandBuffers");
+    m_createFence = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCreateFence>("vkCreateFence");
+    m_cmdBindVertexBuffers = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdBindVertexBuffers>("vkCmdBindVertexBuffers");
+    m_destroyFence = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDestroyFence>("vkDestroyFence");
+    m_cmdBindDescriptorSets = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets");
+
 
     m_commandBufferAllocator = std::make_unique<CommandPool>(m_vulkanDevice);
 
@@ -37,15 +32,15 @@ ZenithVK::Graphics::CommandBuffer::CommandBuffer(ZenithVK::Graphics::Device *dev
     fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
 
-    createFence(device->GetDevice(), &fenceInfo, nullptr, &m_controlOperations);
+    m_createFence(device->GetDevice(), &fenceInfo, nullptr, &m_controlOperations);
 }
 
 ZenithVK::Graphics::CommandBuffer::~CommandBuffer() {
-    destroyFence(m_vulkanDevice->GetDevice(), m_controlOperations, nullptr);
+    m_destroyFence(m_vulkanDevice->GetDevice(), m_controlOperations, nullptr);
 
     // wait all operations on cmd buffers
     for (auto &cmd_buffer: m_commandBuffers) {
-        freeCommandBuffers(m_vulkanDevice->GetDevice(), m_commandBufferAllocator->GetCommandPool(),
+        m_freeCommandBuffers(m_vulkanDevice->GetDevice(), m_commandBufferAllocator->GetCommandPool(),
                            1,
                            &cmd_buffer);
 
@@ -63,7 +58,7 @@ void ZenithVK::Graphics::CommandBuffer::createCommandBuffers(Swapchain* swapchai
     allocateInfo.commandPool = m_commandBufferAllocator->GetCommandPool();
 
     Util::CHECK_VK_RESULT(
-            allocateCommandBuffers(m_vulkanDevice->GetDevice(), &allocateInfo,
+            m_allocateCommandBuffers(m_vulkanDevice->GetDevice(), &allocateInfo,
                                    m_commandBuffers.data()),
             "commandbuffers", []() {
 
@@ -84,7 +79,7 @@ ZenithVK::Graphics::CommandBuffer::begin(Swapchain* swapchain, Pipeline* pipelin
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         beginInfo.flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
 
-        beginCommandBuffer(m_commandBuffers[i], &beginInfo);
+        m_beginCommandBuffer(m_commandBuffers[i], &beginInfo);
 
         VkRenderPassBeginInfo renderPassBeginInfo{};
         renderPassBeginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -106,12 +101,12 @@ ZenithVK::Graphics::CommandBuffer::begin(Swapchain* swapchain, Pipeline* pipelin
 
         // descriptor sets
         auto frameSet = descriptorSets->GetDescriptorSet(i);
-        cmdBindDescriptorSets(m_commandBuffers[i], VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->GetPipelineLayout(), 0, 1, &frameSet, 0, nullptr);
+        m_cmdBindDescriptorSets(m_commandBuffers[i], VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->GetPipelineLayout(), 0, 1, &frameSet, 0, nullptr);
 
         // bind vertex data here
         VkBuffer vertexBuffers[] = { buffer->GetDeviceBuffer()->GetBuffer()};
         VkDeviceSize offsets[] = { 0 };
-        cmdBindVertexBuffers(m_commandBuffers[i], 0, 1, vertexBuffers, offsets);
+        m_cmdBindVertexBuffers(m_commandBuffers[i], 0, 1, vertexBuffers, offsets);
 
         cmdDraw(m_commandBuffers[i], (u32)vertices.size(), 1, 0, 0);
     }
@@ -120,8 +115,8 @@ ZenithVK::Graphics::CommandBuffer::begin(Swapchain* swapchain, Pipeline* pipelin
 void ZenithVK::Graphics::CommandBuffer::end(Swapchain* swapchain) {
 
     for (u32 i = 0; i < swapchain->GetSwapchainDetails().imageCount; ++i) {
-        cmdEndRenderPass(m_commandBuffers[i]);
-        endCommandBuffer(m_commandBuffers[i]);
+        m_cmdEndRenderPass(m_commandBuffers[i]);
+        m_endCommandBuffer(m_commandBuffers[i]);
     }
 }
 
@@ -133,30 +128,30 @@ VkCommandBuffer ZenithVK::Graphics::CommandBuffer::beginSingleTimeCommands() {
     allocInfo.commandBufferCount = 1;
 
     VkCommandBuffer commandBuffer;
-    allocateCommandBuffers(m_vulkanDevice->GetDevice(), &allocInfo, &commandBuffer);
+    m_allocateCommandBuffers(m_vulkanDevice->GetDevice(), &allocInfo, &commandBuffer);
 
     VkCommandBufferBeginInfo beginInfo{};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
-    beginCommandBuffer(commandBuffer, &beginInfo);
+    m_beginCommandBuffer(commandBuffer, &beginInfo);
 
     return commandBuffer;}
 
 void ZenithVK::Graphics::CommandBuffer::endSingleTimeCommands(VkCommandBuffer commandBuffer) {
-    endCommandBuffer(commandBuffer);
+    m_endCommandBuffer(commandBuffer);
 
     VkSubmitInfo submitInfo{};
     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &commandBuffer;
 
-    resetFences(m_vulkanDevice->GetDevice(), 1, &m_controlOperations);
-    queueSubmit(std::get<0>(m_vulkanDevice->GetQueues()), 1, &submitInfo, m_controlOperations);
-    waitForFences(m_vulkanDevice->GetDevice(), 1, &m_controlOperations, VK_TRUE, UINT64_MAX);
+    m_resetFences(m_vulkanDevice->GetDevice(), 1, &m_controlOperations);
+    m_queueSubmit(std::get<0>(m_vulkanDevice->GetQueues()), 1, &submitInfo, m_controlOperations);
+    m_waitForFences(m_vulkanDevice->GetDevice(), 1, &m_controlOperations, VK_TRUE, UINT64_MAX);
 
-    // now we can free the buffer after operaton has completed
-    freeCommandBuffers(m_vulkanDevice->GetDevice(), m_commandBufferAllocator->GetCommandPool(), 1, &commandBuffer);
+    // now we can free the buffer after operation has completed
+    m_freeCommandBuffers(m_vulkanDevice->GetDevice(), m_commandBufferAllocator->GetCommandPool(), 1, &commandBuffer);
 }
 
 
