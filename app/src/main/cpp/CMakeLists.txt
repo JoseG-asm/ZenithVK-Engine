@@ -37,6 +37,14 @@ set(ZENITH_SOURCES
         src/zenith/core/log.h
         src/zenith/core/types.h
 
+        # components
+        src/zenith/core/components/renderable.cpp
+        src/zenith/core/components/renderable.h
+        src/zenith/core/components/transform.cpp
+        src/zenith/core/components/transform.h
+        src/zenith/core/components/scene.cpp
+        src/zenith/core/components/scene.h
+
         # graphics
         # vulkan devices
         src/zenith/graphics/devices/instance.cpp

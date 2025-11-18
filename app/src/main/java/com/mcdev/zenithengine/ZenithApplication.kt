@@ -27,7 +27,6 @@ class ZenithApplication() : Application() {
     fun copyAssetToFilesFlat(context: Context, assetPath: String) {
         val input = context.assets.open(assetPath)
 
-        // Pega só o nome do arquivo, sem diretórios
         val fileName = assetPath.substringAfterLast('/')
 
         val outFile = File(context.filesDir, fileName)

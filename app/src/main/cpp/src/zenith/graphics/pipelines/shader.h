@@ -42,7 +42,6 @@ namespace ZenithVK::Graphics {
         // inputs
         // mvp transforms each vertex
         struct alignas(16) UniformBufferObject {
-            glm::mat4 model;
             glm::mat4 view;
             glm::mat4 proj;
         };

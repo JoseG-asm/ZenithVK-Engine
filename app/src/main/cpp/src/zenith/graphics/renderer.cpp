@@ -13,17 +13,14 @@
 #include "graphics/commandbuffers/commandbuffer.h"
 #include "graphics/textures/texture.h"
 #include "graphics/descriptors/descriptorset.h"
+#include "core/components/transform.h"
+#include "core/components/renderable.h"
+#include "core/components/scene.h"
 #include "graphics/driver.h"
 #include "graphics/util.h"
 
 
 ZenithVK::Graphics::Util::Log logger(ANDROID_LOG_ERROR, "ZenithVK Renderer");
-std::vector<ZenithVK::Graphics::Vertex> vertices = {
-        {{-0.5f, -0.5f, 0.5f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f}},
-        {{0.5f,  -0.5f, 0.5f}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f}},
-        {{-0.5f, 0.5f,  0.5f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}},
-        {{0.5f,  0.5f,  0.5f}, {1.0f, 1.0f, 1.0f}, {1.0f, 0.0f}},
-};
 
 ZenithVK::Graphics::Renderer::Renderer(ANativeWindow *window) : m_running(false) {
     m_deviceWaitIdle = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDeviceWaitIdle>(
@@ -55,18 +52,8 @@ ZenithVK::Graphics::Renderer::Renderer(ANativeWindow *window) : m_running(false)
                                                                       m_vulkanSurfaceInstance.get(),
                                                                       m_vulkanCommandBufferInstance.get());
 
-    // texture loader
-    m_textureLoaderInstance = std::make_unique<TextureLoader>(m_vulkanDeviceInstance.get(),
-                                                              m_vulkanSwapchainInstance.get());
-    m_textureLoaderInstance->load("/data/data/com.mcdev.zenithengine/files/statue.jpg");
-
-    m_uniformBufferInstance = std::make_unique<Graphics::UniformBuffer>(
-            m_vulkanDeviceInstance.get(), m_vulkanSwapchainInstance.get());
-    m_uniformBufferInstance->allocateBuffer();
-
-    m_descriptorSetsInstance = std::make_unique<Graphics::DescriptorSet>(
-            m_vulkanDeviceInstance.get(), m_vulkanSwapchainInstance.get(),
-            m_uniformBufferInstance.get(), m_textureLoaderInstance.get());
+    m_descriptorSetsInstance = std::make_unique<DescriptorSet>(m_vulkanDeviceInstance.get(),
+                                                               m_vulkanSwapchainInstance.get());
 
     m_vulkanPipelineInstance = std::make_unique<Graphics::Pipeline>(m_vulkanDeviceInstance.get(),
                                                                     m_vulkanSwapchainInstance.get(),
@@ -74,66 +61,48 @@ ZenithVK::Graphics::Renderer::Renderer(ANativeWindow *window) : m_running(false)
                                                                     "/data/data/com.mcdev.zenithengine/files/triangle.frag.spv",
                                                                     "/data/data/com.mcdev.zenithengine/files/triangle.vert.spv");
 
-    m_vertexBufferInstance = std::make_unique<Graphics::VertexBuffer>(m_vulkanDeviceInstance.get(),
-                                                                      vertices);
-    m_vertexBufferInstance->allocateBuffer();
-
-    // copy data to final buffer!! where the gpu will access the vertices of
-    m_vertexBufferInstance->copyStagingToDeviceBuffer(m_vulkanCommandBufferInstance.get());
-
-    // record all command buffers to frames
+    // create all primary command buffers to frames
     m_vulkanCommandBufferInstance->createCommandBuffers(m_vulkanSwapchainInstance.get());
-    m_vulkanCommandBufferInstance->begin(m_vulkanSwapchainInstance.get(),
-                                         m_vulkanPipelineInstance.get(),
-                                         m_descriptorSetsInstance.get(), vertices,
-                                         m_vertexBufferInstance.get());
-    m_vulkanCommandBufferInstance->end(m_vulkanSwapchainInstance.get());
-}
 
-void ZenithVK::Graphics::Renderer::setCameraPosition(glm::vec3 &newPosition) {
-    m_cameraPosition = newPosition;
+    // create new scene
+    m_scene = std::make_unique<Scene>(m_vulkanPipelineInstance.get(),
+                                      m_descriptorSetsInstance.get(),
+                                      m_vulkanSwapchainInstance.get(), m_vulkanDeviceInstance.get(),
+                                      m_vulkanCommandBufferInstance.get());
+    // new renderable object
+    auto object = std::make_unique<Renderable>(m_vulkanPipelineInstance.get(),
+                                               m_descriptorSetsInstance.get(),
+                                               m_vulkanSwapchainInstance.get(),
+                                               m_vulkanDeviceInstance.get(),
+                                               m_vulkanCommandBufferInstance.get(),
+                                               "/data/data/com.mcdev.zenithengine/files/statue.jpg");
+
+    m_scene->addObject({"cube", std::move(object)});
+
 }
 
 float g_fps = 0;
 float g_frameTime = 0;
+
 void ZenithVK::Graphics::Renderer::renderer() {
-    m_lastTime = std::chrono::high_resolution_clock::now();
+    m_scene->computeDeltaDeviation();
     m_running.store(true);
     m_renderThread = std::thread([this] {
         while (m_running.load()) {
-            // draw frame
+            // draw scene
+            m_scene->drawScene();
 
-            // get free image to render
-            m_vulkanSwapchainInstance->acquireNextImage(&m_swapChainImageIndex);
+            m_scene->GetComponent("cube")->rotate({0.0f, m_scene->GetDeltaDeviation() * glm::radians(45.0f), 0.0f});
 
-            // update camera pos
-            m_uniformBufferInstance->update(m_lastTime.time_since_epoch().count() * 0.5f, m_swapChainImageIndex, m_cameraPosition);
-
-            // get pre recorded command buffer to submit
-            auto cmdFrame = m_vulkanCommandBufferInstance->GetCommandBuffer(m_swapChainImageIndex);
-
-            // submit work to gpu
-            m_vulkanSwapchainInstance->submitCommandBuffer(&cmdFrame, &m_swapChainImageIndex);
-
-            // delta time deviation
-            auto now = std::chrono::high_resolution_clock::now();
-            std::chrono::duration<float> delta = now - m_lastTime;
-            m_lastTime = now;
-
-            // update frame metrics
-            m_fps = 1.0f / delta.count();
-            m_totalFrameTime = delta.count();
+            m_fps = 1.0f / m_scene->GetDeltaDeviation();
+            m_totalFrameTime = m_scene->GetDeltaDeviation();
 
             g_fps = m_fps;
             g_frameTime = m_totalFrameTime;
 
-            logger >> "FPS: " >> g_fps >> "FRAMETIME" >> g_frameTime >> "\n";
+            logger >> "FPS: " >> g_fps >> "\n";
         }
     });
-}
-
-void ZenithVK::Graphics::Renderer::update(float deltaTime) {
-
 }
 
 ZenithVK::Graphics::Renderer::~Renderer() {
@@ -144,12 +113,10 @@ ZenithVK::Graphics::Renderer::~Renderer() {
         if (m_deviceWaitIdle) m_deviceWaitIdle(m_vulkanDeviceInstance->GetDevice());
     }
 
-    m_vulkanPipelineInstance.reset();
+    m_scene.reset();
     m_descriptorSetsInstance.reset();
+    m_vulkanPipelineInstance.reset();
     m_vulkanCommandBufferInstance.reset();
-    m_vertexBufferInstance.reset();
-    m_textureLoaderInstance.reset();
-    m_uniformBufferInstance.reset();
     m_vulkanSwapchainInstance.reset();
     m_vulkanDeviceInstance.reset();
     m_vulkanPhysicalDeviceInstance.reset();
@@ -160,12 +127,14 @@ ZenithVK::Graphics::Renderer::~Renderer() {
 
 extern "C"
 JNIEXPORT jfloat JNICALL
-Java_com_mcdev_zenithengine_ui_activities_EngineVulkanRendererActivity_getCurrentFPS(JNIEnv *env,jobject thiz) {
+Java_com_mcdev_zenithengine_ui_activities_EngineVulkanRendererActivity_getCurrentFPS(JNIEnv *env,
+                                                                                     jobject thiz) {
     return g_fps;
 }
 
 extern "C"
 JNIEXPORT jfloat JNICALL
-Java_com_mcdev_zenithengine_ui_activities_EngineVulkanRendererActivity_getCurrentFrameTime(JNIEnv *env,jobject thiz) {
+Java_com_mcdev_zenithengine_ui_activities_EngineVulkanRendererActivity_getCurrentFrameTime(
+        JNIEnv *env, jobject thiz) {
     return g_frameTime;
 }

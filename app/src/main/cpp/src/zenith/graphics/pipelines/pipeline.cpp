@@ -5,6 +5,7 @@
 #include "graphics/renderpass/swapchain.h"
 #include "graphics/renderpass/renderpass.h"
 #include "graphics/descriptors/descriptorset.h"
+#include "core/components/transform.h"
 #include "graphics/driver.h"
 #include "graphics/util.h"
 
@@ -55,12 +56,17 @@ void ZenithVK::Graphics::Pipeline::createGraphicsPipeline(VkShaderModule fragmen
     shaderStages[1].pNext = nullptr;
     shaderStages[1].pSpecializationInfo = nullptr;
 
+    VkPushConstantRange pushRange{};
+    pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    pushRange.offset = 0;
+    pushRange.size = sizeof(PushTransformData);
+
     VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
     pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pipelineLayoutInfo.setLayoutCount = 1;
     pipelineLayoutInfo.pSetLayouts = &m_uboDescriptorSet->GetDescriptorSetLayout();
-    pipelineLayoutInfo.pushConstantRangeCount = 0;
-    pipelineLayoutInfo.pPushConstantRanges = nullptr;
+    pipelineLayoutInfo.pushConstantRangeCount = 1;
+    pipelineLayoutInfo.pPushConstantRanges = &pushRange;
 
     Graphics::Util::CHECK_VK_RESULT(
             m_createPipelineLayout(m_vulkanDevice->GetDevice(), &pipelineLayoutInfo, nullptr,

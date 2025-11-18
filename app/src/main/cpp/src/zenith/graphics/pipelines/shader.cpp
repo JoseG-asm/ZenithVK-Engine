@@ -114,9 +114,6 @@ void ZenithVK::Graphics::UniformBuffer::update(float deltaTime, u32 currentImage
     Vertex::UniformBufferObject ubo{};
     auto swapChainExtent = m_vulkanSwapChain->GetSwapchainDetails().extent;
 
-    ubo.model = glm::rotate(glm::mat4(1.0f), deltaTime * glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
-
-
     ubo.view = glm::lookAt(cameraPos, glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
 
     float aspect = static_cast<float>(swapChainExtent.width) /

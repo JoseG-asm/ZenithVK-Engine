@@ -14,6 +14,12 @@ namespace ZenithVK::Graphics {
 }
 
 namespace ZenithVK::Graphics {
+    struct PrimaryCommandBuffer {
+        VkCommandBuffer commandBuffer{nullptr};
+        bool recorded = false;
+        bool dirty = false;
+    };
+
     class CommandBuffer {
     public:
         explicit CommandBuffer(Device* device);
@@ -25,9 +31,13 @@ namespace ZenithVK::Graphics {
             return m_commandBuffers[index];
         }
 
+        VkCommandPool GetAllocator() {
+            return m_buffersAllocator;
+        }
+
         // command buffer record to every frames
-        void begin(Swapchain* swapchain, Pipeline* pipeline, DescriptorSet* descriptorSets, std::vector<Vertex> vertices, VertexBuffer* buffer);
-        void end(Swapchain* swapchain);
+        void begin(u32 imageIndex, const std::vector<VkCommandBuffer>& secondaryCommands, Swapchain* swapchain);
+        void end(u32 imageIndex);
 
         // single command shot
         VkCommandBuffer beginSingleTimeCommands();
@@ -37,7 +47,11 @@ namespace ZenithVK::Graphics {
         Device* m_vulkanDevice;
 
         std::unique_ptr<CommandPool> m_commandBufferAllocator;
+        // allocator instance
+        VkCommandPool m_buffersAllocator{nullptr};
+
         std::vector<VkCommandBuffer> m_commandBuffers;
+        std::vector<PrimaryCommandBuffer> m_commandBuffersManager{};
 
         // controls single operations sended to gpu
         VkFence m_controlOperations;
@@ -55,6 +69,10 @@ namespace ZenithVK::Graphics {
         PFN_vkCmdBindVertexBuffers m_cmdBindVertexBuffers = nullptr;
         PFN_vkDestroyFence m_destroyFence = nullptr;
         PFN_vkCmdBindDescriptorSets m_cmdBindDescriptorSets = nullptr;
-
+        PFN_vkResetCommandPool m_resetCommandPool = nullptr;
+        PFN_vkCmdBeginRenderPass m_cmdBeginRenderPass = nullptr;
+        PFN_vkCmdDraw m_cmdDraw = nullptr;
+        PFN_vkCmdExecuteCommands m_cmdExecuteCommands = nullptr;
+        PFN_vkResetCommandBuffer m_resetCommandBuffer = nullptr;
     };
 }

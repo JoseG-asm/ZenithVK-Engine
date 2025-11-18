@@ -23,9 +23,14 @@ ZenithVK::Graphics::CommandBuffer::CommandBuffer(ZenithVK::Graphics::Device *dev
     m_cmdBindVertexBuffers = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdBindVertexBuffers>("vkCmdBindVertexBuffers");
     m_destroyFence = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDestroyFence>("vkDestroyFence");
     m_cmdBindDescriptorSets = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets");
-
+    m_resetCommandPool = Driver::GetDriver().GetProcAddr<PFN_vkResetCommandPool>("vkResetCommandPool");
+    m_cmdBeginRenderPass = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdBeginRenderPass>("vkCmdBeginRenderPass");
+    m_cmdDraw = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdDraw>("vkCmdDraw");
+    m_cmdExecuteCommands = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdExecuteCommands>("vkCmdExecuteCommands");
+    m_resetCommandBuffer = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkResetCommandBuffer>("vkResetCommandBuffer");
 
     m_commandBufferAllocator = std::make_unique<CommandPool>(m_vulkanDevice);
+    m_buffersAllocator = m_commandBufferAllocator->GetCommandPool();
 
     // create fence control
     VkFenceCreateInfo fenceInfo{};
@@ -51,6 +56,8 @@ ZenithVK::Graphics::CommandBuffer::~CommandBuffer() {
 
 void ZenithVK::Graphics::CommandBuffer::createCommandBuffers(Swapchain* swapchain) {
     m_commandBuffers.resize(swapchain->GetSwapchainDetails().imageCount);
+    m_commandBuffersManager.resize(swapchain->GetSwapchainDetails().imageCount);
+
     VkCommandBufferAllocateInfo allocateInfo{};
     allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     allocateInfo.commandBufferCount = m_commandBuffers.size();
@@ -63,61 +70,62 @@ void ZenithVK::Graphics::CommandBuffer::createCommandBuffers(Swapchain* swapchai
             "commandbuffers", []() {
 
             });
+
+    // save the cbs
+    for (int i = 0; i < m_commandBuffers.size(); i++) {
+        m_commandBuffersManager[i] = {m_commandBuffers[i], false, false};
+    }
 }
 
 void
-ZenithVK::Graphics::CommandBuffer::begin(Swapchain* swapchain, Pipeline* pipeline, DescriptorSet* descriptorSets, std::vector<Graphics::Vertex> vertices, VertexBuffer* buffer) {
-    auto resetCommandPool = Driver::GetDriver().GetProcAddr<PFN_vkResetCommandPool>("vkResetCommandPool");
-    auto cmdBeginRenderPass = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdBeginRenderPass>(
-            "vkCmdBeginRenderPass");
-    auto cmdDraw = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdDraw>("vkCmdDraw");
-
-    resetCommandPool(m_vulkanDevice->GetDevice(), m_commandBufferAllocator->GetCommandPool(), 0);
-
-    for (u32 i = 0; i < swapchain->GetSwapchainDetails().imageCount; ++i) {
-        VkCommandBufferBeginInfo beginInfo{};
-        beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-        beginInfo.flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
-
-        m_beginCommandBuffer(m_commandBuffers[i], &beginInfo);
-
-        VkRenderPassBeginInfo renderPassBeginInfo{};
-        renderPassBeginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        renderPassBeginInfo.renderPass = swapchain->GetRenderPass();
-        renderPassBeginInfo.framebuffer = swapchain->GetFrameBuffer(i);
-        renderPassBeginInfo.renderArea.offset = {0, 0};
-        renderPassBeginInfo.renderArea.extent = swapchain->GetSwapchainDetails().extent;
-
-        std::array<VkClearValue, 2> clearValues{};
-        clearValues[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
-        clearValues[1].depthStencil = {1.0f, 0};
-
-        renderPassBeginInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
-        renderPassBeginInfo.pClearValues = clearValues.data();
-
-        cmdBeginRenderPass(m_commandBuffers[i], &renderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
-
-        pipeline->bind(m_commandBuffers[i]);
-
-        // descriptor sets
-        auto frameSet = descriptorSets->GetDescriptorSet(i);
-        m_cmdBindDescriptorSets(m_commandBuffers[i], VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->GetPipelineLayout(), 0, 1, &frameSet, 0, nullptr);
-
-        // bind vertex data here
-        VkBuffer vertexBuffers[] = { buffer->GetDeviceBuffer()->GetBuffer()};
-        VkDeviceSize offsets[] = { 0 };
-        m_cmdBindVertexBuffers(m_commandBuffers[i], 0, 1, vertexBuffers, offsets);
-
-        cmdDraw(m_commandBuffers[i], (u32)vertices.size(), 1, 0, 0);
+ZenithVK::Graphics::CommandBuffer::begin(u32 imageIndex, const std::vector<VkCommandBuffer>& secondaryCommands, Swapchain* swapchain) {
+    if(m_commandBuffersManager[imageIndex].dirty) {
+        m_resetCommandBuffer(m_commandBuffersManager[imageIndex].commandBuffer, 0);
+        m_commandBuffersManager[imageIndex].recorded = false;
     }
+
+    if(m_commandBuffersManager[imageIndex].recorded) {
+        return;
+    }
+
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
+
+    m_beginCommandBuffer(m_commandBuffersManager[imageIndex].commandBuffer, &beginInfo);
+
+    // begin renderpass to secondary commands
+    VkRenderPassBeginInfo renderPassBeginInfo{};
+    renderPassBeginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    renderPassBeginInfo.renderPass = swapchain->GetRenderPass();
+    renderPassBeginInfo.framebuffer = swapchain->GetFrameBuffer(imageIndex);
+    renderPassBeginInfo.renderArea.offset = {0, 0};
+    renderPassBeginInfo.renderArea.extent = swapchain->GetSwapchainDetails().extent;
+
+    std::array<VkClearValue, 2> clearValues{};
+    clearValues[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+    clearValues[1].depthStencil = {1.0f, 0};
+
+    renderPassBeginInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
+    renderPassBeginInfo.pClearValues = clearValues.data();
+
+    m_cmdBeginRenderPass(m_commandBuffersManager[imageIndex].commandBuffer, &renderPassBeginInfo, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
+
+    // EXECUTE SECONDARY COMMANDS OF SCENE
+    m_cmdExecuteCommands(m_commandBuffersManager[imageIndex].commandBuffer, secondaryCommands.size(), secondaryCommands.data());
+
+    // mark the command buffer recorded
 }
 
-void ZenithVK::Graphics::CommandBuffer::end(Swapchain* swapchain) {
-
-    for (u32 i = 0; i < swapchain->GetSwapchainDetails().imageCount; ++i) {
-        m_cmdEndRenderPass(m_commandBuffers[i]);
-        m_endCommandBuffer(m_commandBuffers[i]);
+void ZenithVK::Graphics::CommandBuffer::end(u32 imageIndex) {
+    if(m_commandBuffersManager[imageIndex].recorded) {
+        return;
     }
+
+    m_cmdEndRenderPass(m_commandBuffersManager[imageIndex].commandBuffer);
+    m_endCommandBuffer(m_commandBuffersManager[imageIndex].commandBuffer);
+
+    m_commandBuffersManager[imageIndex].recorded = true;
 }
 
 VkCommandBuffer ZenithVK::Graphics::CommandBuffer::beginSingleTimeCommands() {
@@ -136,7 +144,8 @@ VkCommandBuffer ZenithVK::Graphics::CommandBuffer::beginSingleTimeCommands() {
 
     m_beginCommandBuffer(commandBuffer, &beginInfo);
 
-    return commandBuffer;}
+    return commandBuffer;
+}
 
 void ZenithVK::Graphics::CommandBuffer::endSingleTimeCommands(VkCommandBuffer commandBuffer) {
     m_endCommandBuffer(commandBuffer);
@@ -153,5 +162,6 @@ void ZenithVK::Graphics::CommandBuffer::endSingleTimeCommands(VkCommandBuffer co
     // now we can free the buffer after operation has completed
     m_freeCommandBuffers(m_vulkanDevice->GetDevice(), m_commandBufferAllocator->GetCommandPool(), 1, &commandBuffer);
 }
+
 
 

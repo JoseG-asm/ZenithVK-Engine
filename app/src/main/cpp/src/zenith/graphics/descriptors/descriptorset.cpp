@@ -9,11 +9,7 @@
 #include <android/log.h>
 
 
-ZenithVK::Graphics::DescriptorSet::DescriptorSet(ZenithVK::Graphics::Device *device,
-                                                 Swapchain *swapchain, UniformBuffer *uniformBuffer,
-                                                 TextureLoader *texture)
-        : m_vulkanDevice(device), m_vulkanSwapChain(swapchain), m_uboBuffers(uniformBuffer),
-          m_textureLoader(texture) {
+ZenithVK::Graphics::DescriptorSet::DescriptorSet(Device *device, Swapchain *swapchain) : m_vulkanDevice(device), m_vulkanSwapChain(swapchain) {
     m_createDescriptorSetLayout = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCreateDescriptorSetLayout>("vkCreateDescriptorSetLayout");
     m_destroyDescriptorSetLayout = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout");
     m_createDescriptorPool = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool");
@@ -21,10 +17,8 @@ ZenithVK::Graphics::DescriptorSet::DescriptorSet(ZenithVK::Graphics::Device *dev
     m_destroyDescriptorPool = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool");
     m_updateDescriptorSets = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets");
 
-
     createDescriptorSetLayout();
     createDescriptorPool();
-    createDescriptorSets();
 }
 
 ZenithVK::Graphics::DescriptorSet::~DescriptorSet() {
@@ -78,7 +72,7 @@ void ZenithVK::Graphics::DescriptorSet::createDescriptorPool() {
 
 }
 
-void ZenithVK::Graphics::DescriptorSet::createDescriptorSets() {
+void ZenithVK::Graphics::DescriptorSet::createDescriptorSets(UniformBuffer* uniformBuffer, TextureLoader* texture) {
     auto imageCount = m_vulkanSwapChain->GetSwapchainDetails().imageCount;
     m_vulkanDescriptorSets.resize(imageCount);
     std::vector<VkDescriptorSetLayout> layouts(imageCount, m_vulkanDescriptorSetLayout);
@@ -98,14 +92,14 @@ void ZenithVK::Graphics::DescriptorSet::createDescriptorSets() {
     std::vector<VkWriteDescriptorSet> descriptorWrites(2);
 
     for (uint32_t i = 0; i < imageCount; ++i) {
-        auto buffer = m_uboBuffers->GetUboBuffer(i);
+        auto buffer = uniformBuffer->GetUboBuffer(i);
         bufferInfos[i].buffer = buffer->GetBuffer();
         bufferInfos[i].offset = 0;
         bufferInfos[i].range = sizeof(Vertex::UniformBufferObject);
 
         imageInfos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        imageInfos[i].imageView = m_textureLoader->GetTextureImageView();
-        imageInfos[i].sampler = m_textureLoader->GetTextureSampler();
+        imageInfos[i].imageView = texture->GetTextureImageView();
+        imageInfos[i].sampler = texture->GetTextureSampler();
 
         descriptorWrites[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         descriptorWrites[0].dstSet = m_vulkanDescriptorSets[i];
