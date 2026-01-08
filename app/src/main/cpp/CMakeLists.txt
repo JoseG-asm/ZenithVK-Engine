@@ -44,6 +44,16 @@ set(ZENITH_SOURCES
         src/zenith/core/components/transform.h
         src/zenith/core/components/scene.cpp
         src/zenith/core/components/scene.h
+        src/zenith/core/components/camera.cpp
+        src/zenith/core/components/camera.h
+        src/zenith/core/components/entity.cpp
+        src/zenith/core/components/entity.h
+        src/zenith/core/components/component_manager.cpp
+        src/zenith/core/components/component_manager.h
+        src/zenith/core/components/mesh_manager.cpp
+        src/zenith/core/components/mesh_manager.h
+        src/zenith/core/components/command_encoder.cpp
+        src/zenith/core/components/command_encoder.h
 
         # graphics
         # vulkan devices
@@ -81,6 +91,10 @@ set(ZENITH_SOURCES
         # descriptors
         src/zenith/graphics/descriptors/descriptorset.cpp
         src/zenith/graphics/descriptors/descriptorset.h
+
+        # aliasing methods
+        src/zenith/graphics/antialiasing/msaa.cpp
+        src/zenith/graphics/antialiasing/msaa.h
 
         # misc
         src/zenith/graphics/assets_manager.cpp

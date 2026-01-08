@@ -2,6 +2,7 @@
 
 #include "android/surface_android.h"
 #include "graphics/devices/device.h"
+#include "graphics/antialiasing/msaa.h"
 #include "graphics/renderpass/renderpass.h"
 #include "graphics/commandbuffers/commandbuffer.h"
 #include "graphics/buffers/depthbuffer.h"
@@ -10,13 +11,14 @@
 #include "graphics/util.h"
 
 
-ZenithVK::Graphics::Swapchain::Swapchain(VkExtent2D* customExtent, Device *device, Android::Surface *surface, CommandBuffer* buffer)
-        : m_vulkanDevice(device), m_vulkanAndroidSurface(surface), m_vulkanCommandBuffers(buffer), windowExtent(customExtent) {
+ZenithVK::Graphics::Swapchain::Swapchain(VkExtent2D *customExtent, Device *device,
+                                         Android::Surface *surface, CommandBuffer *buffer)
+        : m_vulkanDevice(device), m_vulkanAndroidSurface(surface), m_vulkanCommandBuffers(buffer),
+          windowExtent(customExtent) {
     m_queueSubmit = Driver::GetDriver().GetProcAddr<PFN_vkQueueSubmit>("vkQueueSubmit");
     m_queuePresentKHR = Driver::GetDriver().GetProcAddr<PFN_vkQueuePresentKHR>("vkQueuePresentKHR");
     m_acquireNextImageKHR = Driver::GetDriver().GetProcAddr<PFN_vkAcquireNextImageKHR>("vkAcquireNextImageKHR");
     m_waitForFences = Driver::GetDriver().GetProcAddr<PFN_vkWaitForFences>("vkWaitForFences");
-    m_resetFences = Driver::GetDriver().GetProcAddr<PFN_vkResetFences>("vkResetFences");
     m_getPhysicalDeviceMemoryProperties = Driver::GetDriver().GetProcAddr<PFN_vkGetPhysicalDeviceMemoryProperties>("vkGetPhysicalDeviceMemoryProperties");
     m_allocateMemory = Driver::GetDriver().GetProcAddr<PFN_vkAllocateMemory>("vkAllocateMemory");
     m_createImage = Driver::GetDriver().GetProcAddr<PFN_vkCreateImage>("vkCreateImage");
@@ -28,47 +30,34 @@ ZenithVK::Graphics::Swapchain::Swapchain(VkExtent2D* customExtent, Device *devic
     m_getSwapchainImagesKHR = Driver::GetDriver().GetProcAddr<PFN_vkGetSwapchainImagesKHR>("vkGetSwapchainImagesKHR");
     m_destroySwapchainKHR = Driver::GetDriver().GetProcAddr<PFN_vkDestroySwapchainKHR>("vkDestroySwapchainKHR");
     m_destroyImageView = Driver::GetDriver().GetProcAddr<PFN_vkDestroyImageView>("vkDestroyImageView");
-    m_destroySemaphore = Driver::GetDriver().GetProcAddr<PFN_vkDestroySemaphore>("vkDestroySemaphore");
-    m_destroyFence = Driver::GetDriver().GetProcAddr<PFN_vkDestroyFence>("vkDestroyFence");
     m_getPhysicalDeviceSurfaceCapabilitiesKHR = Driver::GetDriver().GetProcAddr<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>("vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
     m_getPhysicalDeviceSurfaceFormatsKHR = Driver::GetDriver().GetProcAddr<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>("vkGetPhysicalDeviceSurfaceFormatsKHR");
     m_getPhysicalDeviceSurfacePresentModesKHR = Driver::GetDriver().GetProcAddr<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>("vkGetPhysicalDeviceSurfacePresentModesKHR");
     m_createImageView = Driver::GetDriver().GetProcAddr<PFN_vkCreateImageView>("vkCreateImageView");
-    m_createSemaphore = Driver::GetDriver().GetProcAddr<PFN_vkCreateSemaphore>("vkCreateSemaphore");
-    m_createFence = Driver::GetDriver().GetProcAddr<PFN_vkCreateFence>("vkCreateFence");
 
     createSwapchain();
     createImageViews();
-    createSyncObjects();
 
     // depth buffer
-    m_depthBuffer = std::make_unique<DepthBuffer>(m_vulkanDevice, this);
+    // color sampled attach
+    m_msaaAttachment = std::make_unique<Msaa>(m_vulkanDevice, this);
+    m_depthBuffer = std::make_unique<DepthBuffer>(m_vulkanDevice, m_msaaAttachment.get(), this);
 
-    // hook pass
-    m_targetRenderpass = std::make_unique<Graphics::Renderpass>(device, this, m_depthBuffer.get());
-
-    // define swapchain pass for our framebuffers
-    m_vulkanRenderPass = m_targetRenderpass->GetRenderpass();
+    m_targetRenderpassFactory = std::make_unique<Graphics::Renderpass>(device, this,m_depthBuffer.get());
+    m_vulkanRenderPass = m_targetRenderpassFactory->GetRenderpass();
 
     m_frameBufferFactory = std::make_unique<Framebuffer>(this, device, m_depthBuffer.get());
     m_swapChainFrameBuffers = m_frameBufferFactory->GetFramebuffers();
 }
 
 ZenithVK::Graphics::Swapchain::~Swapchain() {
-
+    m_msaaAttachment.reset();
     m_depthBuffer.reset();
-    m_targetRenderpass.reset();
+    m_targetRenderpassFactory.reset();
     m_frameBufferFactory.reset();
 
     for (auto &imageView: m_swapChainImageViews) {
         m_destroyImageView(m_vulkanDevice->GetDevice(), imageView, nullptr);
-    }
-
-    for (u32 i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
-        m_destroySemaphore(m_vulkanDevice->GetDevice(), renderFinishedSemaphores[i], nullptr);
-        m_destroySemaphore(m_vulkanDevice->GetDevice(),  imageAvailableSemaphores[i], nullptr);
-        m_destroyFence(m_vulkanDevice->GetDevice(),  inFlightFences[i], nullptr);
-
     }
 
     m_destroySwapchainKHR(m_vulkanDevice->GetDevice(), m_vulkanSwapChain, nullptr);
@@ -77,26 +66,31 @@ ZenithVK::Graphics::Swapchain::~Swapchain() {
 void ZenithVK::Graphics::Swapchain::createSwapchain() {
     const auto querySwapchainSupport = [this](SwapchainInfo &info) {
 
-        m_getPhysicalDeviceSurfaceCapabilitiesKHR(m_vulkanDevice->GetPhysicalDevice(), m_vulkanAndroidSurface->GetSurface(),
-                        &info.capabilities);
+        m_getPhysicalDeviceSurfaceCapabilitiesKHR(m_vulkanDevice->GetPhysicalDevice(),
+                                                  m_vulkanAndroidSurface->GetSurface(),
+                                                  &info.capabilities);
 
         uint32_t formatCount = 0;
-        m_getPhysicalDeviceSurfaceFormatsKHR(m_vulkanDevice->GetPhysicalDevice(), m_vulkanAndroidSurface->GetSurface(),
-                   &formatCount, nullptr);
+        m_getPhysicalDeviceSurfaceFormatsKHR(m_vulkanDevice->GetPhysicalDevice(),
+                                             m_vulkanAndroidSurface->GetSurface(),
+                                             &formatCount, nullptr);
         if (formatCount != 0) {
             info.formats.resize(formatCount);
-            m_getPhysicalDeviceSurfaceFormatsKHR(m_vulkanDevice->GetPhysicalDevice(), m_vulkanAndroidSurface->GetSurface(),
-                       &formatCount, info.formats.data());
+            m_getPhysicalDeviceSurfaceFormatsKHR(m_vulkanDevice->GetPhysicalDevice(),
+                                                 m_vulkanAndroidSurface->GetSurface(),
+                                                 &formatCount, info.formats.data());
         }
 
         uint32_t presentModeCount = 0;
-        m_getPhysicalDeviceSurfacePresentModesKHR(m_vulkanDevice->GetPhysicalDevice(), m_vulkanAndroidSurface->GetSurface(),
-                        &presentModeCount, nullptr);
+        m_getPhysicalDeviceSurfacePresentModesKHR(m_vulkanDevice->GetPhysicalDevice(),
+                                                  m_vulkanAndroidSurface->GetSurface(),
+                                                  &presentModeCount, nullptr);
         if (presentModeCount != 0) {
             info.present_modes.resize(presentModeCount);
             m_getPhysicalDeviceSurfacePresentModesKHR(m_vulkanDevice->GetPhysicalDevice(),
-                            m_vulkanAndroidSurface->GetSurface(), &presentModeCount,
-                            info.present_modes.data());
+                                                      m_vulkanAndroidSurface->GetSurface(),
+                                                      &presentModeCount,
+                                                      info.present_modes.data());
         }
     };
 
@@ -110,7 +104,8 @@ void ZenithVK::Graphics::Swapchain::createSwapchain() {
                                                      fmt.colorSpace ==
                                                      VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
                                          });
-    VkSurfaceFormatKHR chosenFormat = (selectedFormatIt != m_swapchain_info.formats.end()) ? *selectedFormatIt : m_swapchain_info.formats[0];
+    VkSurfaceFormatKHR chosenFormat = (selectedFormatIt != m_swapchain_info.formats.end())
+                                      ? *selectedFormatIt : m_swapchain_info.formats[0];
 
     VkPresentModeKHR chosenPresent = VK_PRESENT_MODE_FIFO_KHR; // fallback fifo always
     if (!m_swapchain_info.present_modes.empty()) {
@@ -158,7 +153,7 @@ void ZenithVK::Graphics::Swapchain::createSwapchain() {
     createInfo.imageFormat = chosenFormat.format;
     createInfo.imageColorSpace = chosenFormat.colorSpace;
 
-    if(windowExtent == nullptr) {
+    if (windowExtent == nullptr) {
         createInfo.imageExtent = chosenExtent;
     } else {
         createInfo.imageExtent = *windowExtent;
@@ -182,7 +177,7 @@ void ZenithVK::Graphics::Swapchain::createSwapchain() {
         createInfo.pQueueFamilyIndices = nullptr;
     }
 
-    createInfo.preTransform = m_swapchain_info.capabilities.currentTransform;
+    createInfo.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
 
     VkCompositeAlphaFlagBitsKHR compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     VkCompositeAlphaFlagBitsKHR compositeCandidates[] = {
@@ -206,24 +201,23 @@ void ZenithVK::Graphics::Swapchain::createSwapchain() {
     createInfo.oldSwapchain = VK_NULL_HANDLE;
 
     Util::CHECK_VK_RESULT(m_createSwapchainKHR(m_vulkanDevice->GetDevice(), &createInfo, nullptr,
-                                             &m_vulkanSwapChain),
+                                               &m_vulkanSwapChain),
                           "swapchain", []() {});
 
 
     uint32_t actualImageCount = 0;
     VkResult r = m_getSwapchainImagesKHR(m_vulkanDevice->GetDevice(), m_vulkanSwapChain,
-                                       &actualImageCount, nullptr);
+                                         &actualImageCount, nullptr);
 
     m_swapChainImages.resize(actualImageCount);
     r = m_getSwapchainImagesKHR(m_vulkanDevice->GetDevice(), m_vulkanSwapChain, &actualImageCount,
-                              m_swapChainImages.data());
+                                m_swapChainImages.data());
 
     // fill details of swapchain crated
     m_swapchain_details.imageCount = actualImageCount;
     m_swapchain_details.extent = chosenExtent;
     m_swapchain_details.format = chosenFormat;
     m_swapchain_details.present_mode = chosenPresent;
-    m_swapchain_details.maxFramesInFlight = MAX_FRAMES_IN_FLIGHT;
 }
 
 
@@ -243,93 +237,17 @@ void ZenithVK::Graphics::Swapchain::createImageViews() {
         viewInfo.subresourceRange.layerCount = 1;
 
         Util::CHECK_VK_RESULT(m_createImageView(m_vulkanDevice->GetDevice(), &viewInfo, nullptr,
-                                              &m_swapChainImageViews[i]), "image view", []() {
+                                                &m_swapChainImageViews[i]), "image view", []() {
 
         });
     }
 
 }
 
-void ZenithVK::Graphics::Swapchain::createSyncObjects() {
-    renderFinishedSemaphores.resize(MAX_FRAMES_IN_FLIGHT);
-    imageAvailableSemaphores.resize(MAX_FRAMES_IN_FLIGHT);
-    inFlightFences.resize(MAX_FRAMES_IN_FLIGHT);
-
-    VkSemaphoreCreateInfo semaphoreInfo = {};
-    semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-
-    VkFenceCreateInfo fenceInfo = {};
-    fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-
-    for (u32 i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-        if (m_createSemaphore(m_vulkanDevice->GetDevice(), &semaphoreInfo, nullptr, &imageAvailableSemaphores[i]) != VK_SUCCESS ||
-            m_createSemaphore(m_vulkanDevice->GetDevice(), &semaphoreInfo, nullptr, &renderFinishedSemaphores[i]) != VK_SUCCESS ||
-            m_createFence(m_vulkanDevice->GetDevice(), &fenceInfo, nullptr, &inFlightFences[i]) != VK_SUCCESS) {
-            throw std::runtime_error("failed to create synchronization objects for a frame!");
-        }
-    }
-}
-
-VkResult ZenithVK::Graphics::Swapchain::acquireNextImage(uint32_t *imageIndex) {
-
-    m_waitForFences(m_vulkanDevice->GetDevice(), 1, &inFlightFences[currentFrame], VK_TRUE, UINT64_MAX);
-    m_resetFences(m_vulkanDevice->GetDevice(), 1, &inFlightFences[currentFrame]);
-
-    VkResult result = m_acquireNextImageKHR(
-            m_vulkanDevice->GetDevice(),
-            m_vulkanSwapChain,
-            UINT64_MAX,
-            imageAvailableSemaphores[currentFrame],
-            VK_NULL_HANDLE,
-            imageIndex
-    );
-
-    return result;
-}
-
-VkResult ZenithVK::Graphics::Swapchain::submitCommandBuffer(
-        const VkCommandBuffer *buffer, uint32_t *imageIndex) {
-
-    VkResult ret{VK_ERROR_INITIALIZATION_FAILED};
-    VkSubmitInfo submitInfo{};
-    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-
-    VkSemaphore waitSemaphores[] = { imageAvailableSemaphores[currentFrame] };
-    VkPipelineStageFlags waitStages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
-    submitInfo.waitSemaphoreCount = 1;
-    submitInfo.pWaitSemaphores = waitSemaphores;
-    submitInfo.pWaitDstStageMask = waitStages;
-
-    submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = buffer;
-
-    VkSemaphore signalSemaphores[] = { renderFinishedSemaphores[currentFrame] };
-    submitInfo.signalSemaphoreCount = 1;
-    submitInfo.pSignalSemaphores = signalSemaphores;
-
-    m_queueSubmit(std::get<0>(m_vulkanDevice->GetQueues()), 1, &submitInfo, inFlightFences[currentFrame]);
-
-    VkPresentInfoKHR presentInfo{};
-    presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-    presentInfo.waitSemaphoreCount = 1;
-    presentInfo.pWaitSemaphores = signalSemaphores;
-    presentInfo.swapchainCount = 1;
-    presentInfo.pSwapchains = &m_vulkanSwapChain;
-    presentInfo.pImageIndices = imageIndex;
-
-    ret = m_queuePresentKHR(std::get<1>(m_vulkanDevice->GetQueues()), &presentInfo);
-
-    currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
-
-    return ret;
-}
-
-
-void ZenithVK::Graphics::Swapchain::createImage(uint32_t width, uint32_t height, VkFormat format,
-                                             VkImageTiling tiling, VkImageUsageFlags usage,
-                                             VkMemoryPropertyFlags properties, VkImage &image,
-                                             VkDeviceMemory &imageMemory) {
+void ZenithVK::Graphics::Swapchain::createImage(uint32_t width, uint32_t height, VkFormat format, VkSampleCountFlagBits samples,
+                                                VkImageTiling tiling, VkImageUsageFlags usage,
+                                                VkMemoryPropertyFlags properties, VkImage &image,
+                                                VkDeviceMemory &imageMemory) {
 
     const auto findMemoryType = [&](u32 typeFilter, VkMemoryPropertyFlags properties) -> u32 {
         VkPhysicalDeviceMemoryProperties memProperties;
@@ -357,7 +275,7 @@ void ZenithVK::Graphics::Swapchain::createImage(uint32_t width, uint32_t height,
     imageInfo.tiling = tiling;
     imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     imageInfo.usage = usage;
-    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.samples = samples;
     imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
     if (m_createImage(m_vulkanDevice->GetDevice(), &imageInfo, nullptr, &image) != VK_SUCCESS) {
@@ -372,7 +290,8 @@ void ZenithVK::Graphics::Swapchain::createImage(uint32_t width, uint32_t height,
     allocInfo.allocationSize = memRequirements.size;
     allocInfo.memoryTypeIndex = findMemoryType(memRequirements.memoryTypeBits, properties);
 
-    if (m_allocateMemory(m_vulkanDevice->GetDevice(), &allocInfo, nullptr, &imageMemory) != VK_SUCCESS) {
+    if (m_allocateMemory(m_vulkanDevice->GetDevice(), &allocInfo, nullptr, &imageMemory) !=
+        VK_SUCCESS) {
         throw std::runtime_error("failed to allocate image memory!");
     }
 
@@ -380,7 +299,8 @@ void ZenithVK::Graphics::Swapchain::createImage(uint32_t width, uint32_t height,
 }
 
 void ZenithVK::Graphics::Swapchain::transitionImageLayout(VkImage image, VkFormat format,
-        VkImageLayout oldLayout, VkImageLayout newLayout) {
+                                                          VkImageLayout oldLayout,
+                                                          VkImageLayout newLayout) {
     VkCommandBuffer commandBuffer = m_vulkanCommandBuffers->beginSingleTimeCommands();
 
     VkImageMemoryBarrier barrier{};
@@ -483,6 +403,37 @@ ZenithVK::Graphics::Swapchain::copyBufferToImage(VkBuffer buffer, VkImage image,
     );
 
     m_vulkanCommandBuffers->endSingleTimeCommands(commandBuffer);
+}
+
+VkResult ZenithVK::Graphics::Swapchain::acquireNextImage(VkSemaphore &present, VkFence *lock,
+                                                         u32 *imageIndex) {
+
+    // wait for the previous frame pending completion if provided
+    if (lock != nullptr)
+        m_waitForFences(m_vulkanDevice->GetDevice(), 1, lock, VK_TRUE, UINT64_MAX);
+
+    return m_acquireNextImageKHR(
+            m_vulkanDevice->GetDevice(),
+            m_vulkanSwapChain,
+            UINT64_MAX,
+            present,
+            VK_NULL_HANDLE,
+            imageIndex
+    );
+}
+
+VkResult ZenithVK::Graphics::Swapchain::queuePresent(VkSemaphore &wait, u32 *imageIndex) {
+    VkPresentInfoKHR presentInfo{};
+    presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    presentInfo.waitSemaphoreCount = 1;
+
+    // pass semaphore in which must be waited
+    presentInfo.pWaitSemaphores = &wait;
+    presentInfo.swapchainCount = 1;
+    presentInfo.pSwapchains = &m_vulkanSwapChain;
+    presentInfo.pImageIndices = imageIndex;
+
+    return m_queuePresentKHR(std::get<1>(m_vulkanDevice->GetQueues()), &presentInfo);
 }
 
 

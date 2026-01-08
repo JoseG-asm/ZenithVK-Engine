@@ -10,6 +10,17 @@ namespace ZenithVK::Graphics {
     class DescriptorSet;
     class Swapchain;
     class CommandBuffer;
+    class Entity;
+    struct Transform;
+    struct Vertex;
+    class Sampler2D;
+    class TextureLoader;
+    class MeshManager;
+    class Camera;
+    class CommandEncoder;
+
+    template<typename T>
+    class ComponentManager;
 }
 
 namespace ZenithVK::Graphics {
@@ -24,15 +35,21 @@ namespace ZenithVK::Graphics {
 
         void addObject(std::pair<std::string, std::unique_ptr<Renderable>> renderable);
 
-        void update(float deltaTime);
+        Renderable* GetObject(std::string tag);
+
+        void update(float deltaTime, const std::function<void(float deltaTime, Scene*)>& onUpdate);
+
+        EntityID newEntity();
+
+        template<class T>
+        void addComponent(EntityID entityId, std::variant<std::string, std::vector<Vertex>> optionals = {});
+
+        // getters
+        template<class T>
+        T* GetComponent(EntityID entityId);
 
         float GetDeltaDeviation() {
             return m_deltaTime.count();
-        }
-
-        Renderable* GetComponent(const std::string& tag) {
-            auto it = m_renderablesMap.find(tag);
-            return it->second.get();
         }
 
     private:
@@ -55,5 +72,30 @@ namespace ZenithVK::Graphics {
 
         // swapchain current image index
         u32 m_swapChainImageIndex = 0;
+
+        // synchronization
+        VkSemaphore m_renderFinishedSemaphore;
+        VkSemaphore m_imageAvaibleSemaphore;
+        VkFence m_lockFence;
+
+        // ecs system
+        std::unique_ptr<Entity> m_entityManager;
+        std::vector<EntityID> m_entities;
+
+        // components
+        std::unique_ptr<ComponentManager<Transform>> m_transforms;
+        std::unique_ptr<ComponentManager<Sampler2D>> m_samplers;
+        std::unique_ptr<ComponentManager<TextureLoader>> m_textures;
+        std::unique_ptr<ComponentManager<MeshManager>> m_meshes;
+        std::unique_ptr<ComponentManager<Camera>> m_cameras;
+        std::unique_ptr<ComponentManager<CommandEncoder>> m_commandEncoders;
+
+        // functions
+        PFN_vkDestroySemaphore m_destroySemaphore = nullptr;
+        PFN_vkCreateSemaphore m_createSemaphore = nullptr;
+        PFN_vkCreateFence m_createFence = nullptr;
+        PFN_vkDestroyFence m_destroyFence = nullptr;
+        PFN_vkResetFences m_resetFences = nullptr;
+
     };
 }

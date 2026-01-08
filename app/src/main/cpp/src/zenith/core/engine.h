@@ -24,8 +24,11 @@
 #include <thread>
 #include <thread>
 #include <random>
+#include <type_traits>
+#include <variant>
 #include <chrono>
 #include <dlfcn.h>
+#include <concepts>
 #include <optional>
 #include <typeindex>
 #include <vector>

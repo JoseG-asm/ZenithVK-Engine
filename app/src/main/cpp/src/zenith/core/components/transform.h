@@ -2,13 +2,27 @@
 
 #include "core/engine.h"
 
+// forward declarations
 namespace ZenithVK::Graphics {
-    // to bind in push constants of the buffer
-    struct PushTransformData {
+    class UniformBuffer;
+    class DescriptorSet;
+    class Device;
+    class Swapchain;
+}
+
+namespace ZenithVK::Graphics {
+    struct ObjectTransform {
         alignas(16) glm::mat4 model;
     };
 
     struct Transform {
+        Transform(Device* device, Swapchain* swapchain, DescriptorSet* descriptorSets);
+        ~Transform();
+
+        UniformBuffer* GetUboTransformBuffer() {
+            return m_transformUboBuffer.get();
+        }
+
         glm::vec3 position = {0.f, 0.f, 0.f}; // position
         glm::vec3 rotation = {0.f, 0.f, 0.f}; // radians
         glm::vec3 scale    = {1.f, 1.f, 1.f}; // scale
@@ -39,6 +53,33 @@ namespace ZenithVK::Graphics {
             rotation.y += yaw;
             rotation.z += roll;
         }
+
+        void translate(const glm::vec3& deltaPos) {
+            position += deltaPos;
+        }
+
+        void translate(float dx, float dy, float dz) {
+            position.x += dx;
+            position.y += dy;
+            position.z += dz;
+        }
+
+        void scaleBy(const glm::vec3& deltaScale) {
+            scale *= deltaScale;
+        }
+
+        void scaleBy(float sx, float sy, float sz) {
+            scale.x *= sx;
+            scale.y *= sy;
+            scale.z *= sz;
+        }
+
+    private:
+        DescriptorSet* m_globalDescriptorSets;
+        Swapchain* m_vulkanSwapChain;
+        Device* m_vulkanDevice;
+
+        std::unique_ptr<UniformBuffer> m_transformUboBuffer;
     };
 
 }

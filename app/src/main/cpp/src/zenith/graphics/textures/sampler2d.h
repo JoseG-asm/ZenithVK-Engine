@@ -25,6 +25,7 @@ namespace ZenithVK::Graphics {
         // functions
         PFN_vkCreateSampler m_createSampler  = nullptr;
         PFN_vkDestroySampler m_destroySampler = nullptr;
+        PFN_vkGetPhysicalDeviceProperties m_getPhysicalDeviceProperties = nullptr;
     };
 }
 

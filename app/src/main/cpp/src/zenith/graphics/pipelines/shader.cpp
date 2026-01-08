@@ -4,9 +4,11 @@
 #include "graphics/buffers/buffer.h"
 #include "graphics/commandbuffers/commandbuffer.h"
 #include "graphics/renderpass/swapchain.h"
+#include "core/components/transform.h"
 #include "graphics/assets_manager.h"
 #include "graphics/util.h"
 #include "graphics/driver.h"
+#include "core/components/camera.h"
 
 ZenithVK::Graphics::Shader::Shader(const std::string &shaderPath, Device* device) : m_vulkanDevice(device) {
     m_cmdCopyBuffer = Driver::GetDriver().GetProcAddr<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
@@ -90,28 +92,35 @@ ZenithVK::Graphics::UniformBuffer::UniformBuffer(ZenithVK::Graphics::Device *dev
 }
 
 ZenithVK::Graphics::UniformBuffer::~UniformBuffer() {
-    for (int i = 0; i < m_vulkanSwapChain->GetSwapchainDetails().maxFramesInFlight; ++i) {
-        uniformBuffers[i].reset();
+    for (int i = 0; i < m_vulkanSwapChain->GetSwapchainDetails().imageCount; ++i) {
+        if (i < uniformCameraBuffers.size() && uniformCameraBuffers[i]) {
+            uniformCameraBuffers[i].reset();
+        }
+
+        if (i < uniformTransformBuffers.size() && uniformTransformBuffers[i]) {
+            uniformTransformBuffers[i].reset();
+        }
     }
 }
 
-void ZenithVK::Graphics::UniformBuffer::allocateBuffer() {
+void ZenithVK::Graphics::UniformBuffer::allocateCameraBuffer() {
     auto imageCount = m_vulkanSwapChain->GetSwapchainDetails().imageCount;
-    VkDeviceSize bufferSize = sizeof(Vertex::UniformBufferObject);
+    VkDeviceSize bufferSize = sizeof(Camera::UniformBufferObject);
 
-    uniformBuffers.resize(imageCount);
+    uniformTransformBuffers.resize(imageCount);
+    uniformCameraBuffers.resize(imageCount);
 
     for (size_t i = 0; i < imageCount; i++) {
-        uniformBuffers[i] = std::make_unique<Buffer>(m_vulkanDevice);
-        uniformBuffers[i]->allocateBuffer(bufferSize, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+        uniformCameraBuffers[i] = std::make_unique<Buffer>(m_vulkanDevice);
+        uniformCameraBuffers[i]->allocateBuffer(bufferSize, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                                           static_cast<VkMemoryPropertyFlagBits>(
                                                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT), true);
     }
 }
 
-void ZenithVK::Graphics::UniformBuffer::update(float deltaTime, u32 currentImage, glm::vec3 cameraPos) {
-    Vertex::UniformBufferObject ubo{};
+void ZenithVK::Graphics::UniformBuffer::updateCameraBuffer(float deltaTime, u32 currentImage, glm::vec3 cameraPos) {
+    Camera::UniformBufferObject ubo{};
     auto swapChainExtent = m_vulkanSwapChain->GetSwapchainDetails().extent;
 
     ubo.view = glm::lookAt(cameraPos, glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
@@ -120,14 +129,37 @@ void ZenithVK::Graphics::UniformBuffer::update(float deltaTime, u32 currentImage
                    static_cast<float>(swapChainExtent.height);
 
     ubo.proj = glm::perspective(
-            glm::radians(45.0f),
-            aspect,
-            0.1f,
-            200.0f
+            glm::radians(45.0f), // fov
+            aspect, //  a = w/h to make scalar factor
+            0.1f, // z near plane component
+            200.0f // z far plane component
     );
 
     ubo.proj[1][1] *= -1.0f;
 
-    memcpy(uniformBuffers[currentImage]->GetMappedPtr(), &ubo, sizeof(ubo));
+    memcpy(uniformCameraBuffers[currentImage]->GetMappedPtr(), &ubo, sizeof(ubo));
+}
+
+void ZenithVK::Graphics::UniformBuffer::allocateTransformBuffer() {
+    auto imageCount = m_vulkanSwapChain->GetSwapchainDetails().imageCount;
+    VkDeviceSize bufferSize = sizeof(ObjectTransform);
+
+    uniformCameraBuffers.resize(imageCount);
+    uniformTransformBuffers.resize(imageCount);
+
+    for (size_t i = 0; i < imageCount; i++) {
+        uniformTransformBuffers[i] = std::make_unique<Buffer>(m_vulkanDevice);
+        uniformTransformBuffers[i]->allocateBuffer(bufferSize, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                                                static_cast<VkMemoryPropertyFlagBits>(
+                                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT), true);
+    }
+}
+
+void ZenithVK::Graphics::UniformBuffer::updateTransformBuffer(float deltaTime, u32 currentImage,
+                                                              glm::mat4 model) {
+    glm::mat4 data = model;
+    memcpy(uniformTransformBuffers[currentImage]->GetMappedPtr(), &data, sizeof(ObjectTransform));
+
 }
 

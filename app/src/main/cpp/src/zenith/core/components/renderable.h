@@ -12,38 +12,42 @@ namespace ZenithVK::Graphics {
     class TextureLoader;
     class Pipeline;
     class Transform;
-    struct PushTransformData;
     class VertexBuffer;
     class UniformBuffer;
     class DescriptorSet;
+    class Sampler2D;
+    class CommandEncoder;
+    class Camera;
+    class MeshManager;
 }
 
 namespace ZenithVK::Graphics {
-    struct SecondaryCommandBuffer {
-        VkCommandBuffer commandBuffer{nullptr};
-        bool recorded = false;
-        bool dirty = false;
-        u32 imageIndex = 0;
-    };
-
     class Renderable {
     public:
         Renderable(Pipeline* pipeline, DescriptorSet* sets, Swapchain* swapchain, Device* device, CommandBuffer* commandBuffer, const std::string& texturePath);
         ~Renderable();
 
-        VkCommandBuffer GetSecondaryCommandBuffer() {
-            return m_objectDrawCommands->commandBuffer;
+        VkCommandBuffer GetSecondaryCommandBuffer(u32 imageIndex);
+
+        Transform* GetTransform() {
+            return m_objectTransform.get();
         }
 
-        void setTransform(std::unique_ptr<Transform> transform);
+        UniformBuffer* GetCameraBuffer() {
+            return m_cameraUboBuffer;
+        }
 
-        void rotate(glm::vec3 rotation);
+        UniformBuffer* GetTransformBuffer() {
+            return m_transformUboBuffer;
+        }
+
+        void SetTransform(std::unique_ptr<Transform>&& transform);
 
         // draw commands
         void recordCommands(u32 imageIndex);
 
         // update renderable
-        void update(float deltaTime, u32 imageIndex);
+        void update(u32 imageIndex);
 
     private:
         // contexts
@@ -54,19 +58,20 @@ namespace ZenithVK::Graphics {
         DescriptorSet* m_objectDescriptorSets;
 
         // object texture
+        std::unique_ptr<Sampler2D> m_textureSampler;
         std::unique_ptr<TextureLoader> m_objectTexture;
 
         // transform
         std::unique_ptr<Transform> m_objectTransform;
+        UniformBuffer* m_transformUboBuffer;
 
-        // constant data
-        std::unique_ptr<PushTransformData> m_pushData;
+        std::unique_ptr<Camera> m_objectCamera;
+        UniformBuffer* m_cameraUboBuffer;
 
-        // vertices buffer
-        std::unique_ptr<VertexBuffer> m_vertexBuffer;
+        // mesh
+        std::unique_ptr<MeshManager> m_mesh;
 
-        // global mvp matrix uniform buffer for now
-        std::unique_ptr<UniformBuffer> m_globalCameraUbo;
+        std::unique_ptr<CommandEncoder> m_commandEncoder;
 
         // functions
         PFN_vkCmdBindDescriptorSets m_cmdBindDescriptorSets = nullptr;
@@ -77,9 +82,8 @@ namespace ZenithVK::Graphics {
         PFN_vkEndCommandBuffer m_endCommandBuffer = nullptr;
         PFN_vkBeginCommandBuffer m_beginCommandBuffer = nullptr;
         PFN_vkAllocateCommandBuffers m_allocateCommandBuffers = nullptr;
-        PFN_vkCmdPushConstants m_cmdPushConstants = nullptr;
+        PFN_vkWaitForFences m_waitForFences = nullptr;
+        PFN_vkResetFences m_resetFences = nullptr;
 
-        // draw commands
-        std::unique_ptr<SecondaryCommandBuffer> m_objectDrawCommands;
     };
 }

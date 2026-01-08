@@ -9,5 +9,98 @@
     tools:context=".ui.activities.ZenithBackendActivity">
 
 
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/engineToolbar"
+        android:layout_width="match_parent"
+        android:layout_height="40dp"
+        android:background="#222222"
+        app:contentInsetLeft="0dp"
+        app:contentInsetStart="0dp"
+        app:contentInsetStartWithNavigation="0dp"
+        app:contentInsetRight="0dp"
+        app:contentInsetEnd="0dp"
+        android:theme="@style/Theme.Material3.Light"
+        android:elevation="4dp"
+        app:titleCentered="true">
+
+        <LinearLayout
+            android:orientation="horizontal"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:gravity="center_vertical">
+
+            <Space
+                android:layout_width="8dp"
+                android:layout_height="match_parent" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnRun"
+                android:layout_width="wrap_content"
+                android:layout_height="35dp"
+                android:minHeight="0dp"
+                android:paddingVertical="0dp"
+                app:cornerRadius="35dp"
+                android:paddingHorizontal="14dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:fontFamily="@font/jetbrains_mono"
+                android:text="Run"
+                android:textAllCaps="false"
+                android:textColor="#ffffff"
+                android:backgroundTint="#222222"
+                style="@style/Widget.Material3.Button" />
+
+            <Space
+                android:layout_width="8dp"
+                android:layout_height="match_parent" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnBuild"
+                android:layout_width="wrap_content"
+                android:layout_height="35dp"
+                android:text="Build"
+                android:minHeight="0dp"
+                android:paddingVertical="0dp"
+                app:cornerRadius="35dp"
+                android:paddingHorizontal="14dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:fontFamily="@font/jetbrains_mono"
+                android:textAllCaps="false"
+                android:textColor="#ffffff"
+                android:backgroundTint="#222222"
+                style="@style/Widget.Material3.Button" />
+
+            <Space
+                android:layout_width="8dp"
+                android:layout_height="match_parent" />
+
+            <com.google.android.material.textview.MaterialTextView
+                android:id="@+id/fps"
+                android:layout_width="wrap_content"
+                android:layout_height="35dp"
+                android:text="0"
+                android:minHeight="0dp"
+                android:paddingVertical="0dp"
+                app:cornerRadius="35dp"
+                android:paddingHorizontal="14dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:fontFamily="@font/jetbrains_mono"
+                android:textAllCaps="false"
+                android:textColor="#ffffff"
+                android:backgroundTint="#222222"
+                style="@style/Widget.Material3.Button" />
+
+        </LinearLayout>
+
+    </com.google.android.material.appbar.MaterialToolbar>
+
+    <FrameLayout
+        android:id="@+id/vulkanContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        >
+    </FrameLayout>
 
 </LinearLayout>

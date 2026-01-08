@@ -5,6 +5,7 @@
 #include "graphics/renderpass/renderpass.h"
 #include "graphics/buffers/depthbuffer.h"
 #include "graphics/renderpass/swapchain.h"
+#include "graphics/antialiasing/msaa.h"
 #include "graphics/driver.h"
 #include "graphics/util.h"
 
@@ -27,7 +28,7 @@ void ZenithVK::Graphics::Framebuffer::createFramebuffers() {
     auto imageCount = m_vulkanSwapChain->GetSwapchainDetails().imageCount;
     m_swapChainFramebuffers.resize(imageCount);
     for (size_t i = 0; i < imageCount; i++) {
-        std::array<VkImageView, 2> attachments = {m_vulkanSwapChain->GetImageViews()[i], m_vulkanDepthBuffer->GetDepthBufferImageView()};
+        std::array<VkImageView, 3> attachments = {m_vulkanSwapChain->GetAntialiasingMethod<Msaa>()->GetColorImageViewMsaa(), m_vulkanDepthBuffer->GetDepthBufferImageView(), m_vulkanSwapChain->GetImageViews()[i]};
 
         VkExtent2D swapChainExtent = m_vulkanSwapChain->GetSwapchainDetails().extent;
         VkFramebufferCreateInfo framebufferInfo = {};

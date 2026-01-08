@@ -5,6 +5,8 @@
 #include "graphics/pipelines/pipeline.h"
 #include "graphics/pipelines/shader.h"
 #include "graphics/descriptors/descriptorset.h"
+#include "core/components/transform.h"
+#include "core/components/renderable.h"
 #include "graphics/buffers/buffer.h"
 #include "graphics/driver.h"
 #include "graphics/util.h"
@@ -24,6 +26,7 @@ ZenithVK::Graphics::CommandBuffer::CommandBuffer(ZenithVK::Graphics::Device *dev
     m_destroyFence = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDestroyFence>("vkDestroyFence");
     m_cmdBindDescriptorSets = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets");
     m_resetCommandPool = Driver::GetDriver().GetProcAddr<PFN_vkResetCommandPool>("vkResetCommandPool");
+    m_cmdPushConstants = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdPushConstants>("vkCmdPushConstants");
     m_cmdBeginRenderPass = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdBeginRenderPass>("vkCmdBeginRenderPass");
     m_cmdDraw = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdDraw>("vkCmdDraw");
     m_cmdExecuteCommands = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdExecuteCommands>("vkCmdExecuteCommands");
@@ -103,7 +106,7 @@ ZenithVK::Graphics::CommandBuffer::begin(u32 imageIndex, const std::vector<VkCom
     renderPassBeginInfo.renderArea.extent = swapchain->GetSwapchainDetails().extent;
 
     std::array<VkClearValue, 2> clearValues{};
-    clearValues[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+    clearValues[0].color = {{1.0f, 1.0f, 1.0f, 1.0f}};
     clearValues[1].depthStencil = {1.0f, 0};
 
     renderPassBeginInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
@@ -161,6 +164,27 @@ void ZenithVK::Graphics::CommandBuffer::endSingleTimeCommands(VkCommandBuffer co
 
     // now we can free the buffer after operation has completed
     m_freeCommandBuffers(m_vulkanDevice->GetDevice(), m_commandBufferAllocator->GetCommandPool(), 1, &commandBuffer);
+}
+
+void ZenithVK::Graphics::CommandBuffer::submit(const VkCommandBuffer& commandBuffer, VkSemaphore const &waitSemaphore,
+                                               VkSemaphore const &signalSemaphore,
+                                               VkFence lockFence) {
+    VkSubmitInfo submitInfo = {};
+    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers = &commandBuffer;
+
+    // Pipeline stages used to wait at for graphics queue submissions.
+    static VkPipelineStageFlags submitPipelineStages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    submitInfo.pWaitDstStageMask = &submitPipelineStages;
+    submitInfo.waitSemaphoreCount = 1;
+    submitInfo.pWaitSemaphores = &waitSemaphore;
+
+    submitInfo.signalSemaphoreCount = 1;
+    submitInfo.pSignalSemaphores = &signalSemaphore;
+
+    m_resetFences(m_vulkanDevice->GetDevice(), 1, &lockFence);
+    m_queueSubmit(std::get<0>(m_vulkanDevice->GetQueues()), 1, &submitInfo, lockFence);
 }
 
 

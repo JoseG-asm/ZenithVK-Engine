@@ -13,6 +13,7 @@ namespace ZenithVK::Graphics {
     class Framebuffer;
     class Renderpass;
     class DepthBuffer;
+    class Msaa;
 }
 
 namespace ZenithVK::Graphics {
@@ -31,15 +32,14 @@ namespace ZenithVK::Graphics {
 
         // number of swapchain images ->
         u32 imageCount;
-        u32 maxFramesInFlight;
     };
 
     class Swapchain {
     public:
         Swapchain(VkExtent2D* customExtent, Device *device, Android::Surface *surface, CommandBuffer* buffer);
-
         ~Swapchain();
 
+        // getters
         SwapchainDetails &GetSwapchainDetails() {
             return m_swapchain_details;
         }
@@ -48,6 +48,7 @@ namespace ZenithVK::Graphics {
             return m_vulkanRenderPass;
         }
 
+        // get frame buffer for the frame
         VkFramebuffer GetFrameBuffer(u32 imageIndex) {
             return m_swapChainFrameBuffers[imageIndex];
         }
@@ -56,12 +57,19 @@ namespace ZenithVK::Graphics {
             return m_swapChainImageViews;
         }
 
-        VkResult acquireNextImage(u32 *imageIndex);
+        template<typename T>
+        T* GetAntialiasingMethod() {
+            if(std::is_same_v<T, Msaa>) {
+                return m_msaaAttachment.get();
+            }
+        }
 
-        VkResult submitCommandBuffer(const VkCommandBuffer *buffer, u32 *imageIndex);
+        VkResult acquireNextImage(VkSemaphore& present, VkFence* lock,  u32 *imageIndex);
 
-        // helpers
-        void createImage(uint32_t width, uint32_t height, VkFormat format, VkImageTiling tiling, VkImageUsageFlags usage, VkMemoryPropertyFlags properties, VkImage& image, VkDeviceMemory& imageMemory);
+        VkResult queuePresent(VkSemaphore& wait, u32 *imageIndex);
+
+        // helpers to image for now  left here
+        void createImage(uint32_t width, uint32_t height, VkFormat format, VkSampleCountFlagBits samples, VkImageTiling tiling, VkImageUsageFlags usage, VkMemoryPropertyFlags properties, VkImage& image, VkDeviceMemory& imageMemory);
 
         void transitionImageLayout(VkImage image, VkFormat format, VkImageLayout oldLayout,
                                    VkImageLayout newLayout);
@@ -70,36 +78,34 @@ namespace ZenithVK::Graphics {
 
     private:
         void createSwapchain();
-
         void createImageViews();
-
-        void createSyncObjects();
 
         Device *m_vulkanDevice;
         Android::Surface *m_vulkanAndroidSurface;
 
-        // double buffering mode
-        const u32 MAX_FRAMES_IN_FLIGHT = 2;
-
-        std::vector<VkSemaphore> imageAvailableSemaphores;
-        std::vector<VkSemaphore> renderFinishedSemaphores;
-        std::vector<VkFence> inFlightFences;
-
-        u32 currentFrame = 0;
-
+        // swapchain components
         VkSwapchainKHR m_vulkanSwapChain;
         std::vector<VkImage> m_swapChainImages;
         std::vector<VkImageView> m_swapChainImageViews;
 
+        // framebuffers per image
         std::unique_ptr<Framebuffer> m_frameBufferFactory;
+        // handle from m_frameBufferFactory
         std::vector<VkFramebuffer> m_swapChainFrameBuffers;
-        std::unique_ptr<Renderpass> m_targetRenderpass;
+
+        // render pass creation
+        std::unique_ptr<Renderpass> m_targetRenderpassFactory;
+
+        // handle from m_targetRenderpassFactory
         VkRenderPass m_vulkanRenderPass;
 
+        // swapchain info for creation
         SwapchainInfo m_swapchain_info{};
+
+        // params of swapchain after creation
         SwapchainDetails m_swapchain_details{};
 
-        /* window extent */
+        /* selected window extent */
         VkExtent2D* windowExtent;
 
         // command buffer for image transition layout
@@ -108,12 +114,14 @@ namespace ZenithVK::Graphics {
         // depth buffer
         std::unique_ptr<DepthBuffer> m_depthBuffer;
 
+        // sampled color attach
+        std::unique_ptr<Msaa> m_msaaAttachment;
+
         // functions
         PFN_vkQueueSubmit m_queueSubmit = nullptr;
         PFN_vkQueuePresentKHR m_queuePresentKHR = nullptr;
         PFN_vkAcquireNextImageKHR m_acquireNextImageKHR = nullptr;
         PFN_vkWaitForFences m_waitForFences = nullptr;
-        PFN_vkResetFences m_resetFences = nullptr;
         PFN_vkGetPhysicalDeviceMemoryProperties m_getPhysicalDeviceMemoryProperties = nullptr;
         PFN_vkGetImageMemoryRequirements m_getImageMemoryRequirements = nullptr;
         PFN_vkCreateImage m_createImage = nullptr;
@@ -126,10 +134,6 @@ namespace ZenithVK::Graphics {
         PFN_vkGetSwapchainImagesKHR m_getSwapchainImagesKHR = nullptr;
         PFN_vkDestroySwapchainKHR m_destroySwapchainKHR = nullptr;
         PFN_vkDestroyImageView m_destroyImageView = nullptr;
-        PFN_vkDestroySemaphore m_destroySemaphore = nullptr;
-        PFN_vkCreateSemaphore m_createSemaphore = nullptr;
-        PFN_vkCreateFence m_createFence = nullptr;
-        PFN_vkDestroyFence m_destroyFence = nullptr;
         PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR m_getPhysicalDeviceSurfaceCapabilitiesKHR = nullptr;
         PFN_vkGetPhysicalDeviceSurfaceFormatsKHR m_getPhysicalDeviceSurfaceFormatsKHR = nullptr;
         PFN_vkGetPhysicalDeviceSurfacePresentModesKHR m_getPhysicalDeviceSurfacePresentModesKHR = nullptr;

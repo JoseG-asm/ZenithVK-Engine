@@ -4,6 +4,7 @@
 #include "graphics/pipelines/shader.h"
 #include "graphics/renderpass/swapchain.h"
 #include "graphics/renderpass/renderpass.h"
+#include "graphics/antialiasing/msaa.h"
 #include "graphics/descriptors/descriptorset.h"
 #include "core/components/transform.h"
 #include "graphics/driver.h"
@@ -56,17 +57,15 @@ void ZenithVK::Graphics::Pipeline::createGraphicsPipeline(VkShaderModule fragmen
     shaderStages[1].pNext = nullptr;
     shaderStages[1].pSpecializationInfo = nullptr;
 
-    VkPushConstantRange pushRange{};
-    pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-    pushRange.offset = 0;
-    pushRange.size = sizeof(PushTransformData);
 
+    // texture and global
+    std::vector<VkDescriptorSetLayout> layouts{ m_uboDescriptorSet->GetCameraDescriptorSetLayout(), m_uboDescriptorSet->GetTextureDescriptorSetLayout(), m_uboDescriptorSet->GetTransformDescriptorSetLayout()};
     VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
     pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    pipelineLayoutInfo.setLayoutCount = 1;
-    pipelineLayoutInfo.pSetLayouts = &m_uboDescriptorSet->GetDescriptorSetLayout();
-    pipelineLayoutInfo.pushConstantRangeCount = 1;
-    pipelineLayoutInfo.pPushConstantRanges = &pushRange;
+    pipelineLayoutInfo.setLayoutCount = layouts.size();
+    pipelineLayoutInfo.pSetLayouts = layouts.data();
+    pipelineLayoutInfo.pushConstantRangeCount = 0;
+    pipelineLayoutInfo.pPushConstantRanges = nullptr;
 
     Graphics::Util::CHECK_VK_RESULT(
             m_createPipelineLayout(m_vulkanDevice->GetDevice(), &pipelineLayoutInfo, nullptr,
@@ -122,8 +121,8 @@ void ZenithVK::Graphics::Pipeline::createGraphicsPipeline(VkShaderModule fragmen
 
     /* multisampling state msaa */
     configInfo.multisampleInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    configInfo.multisampleInfo.sampleShadingEnable = VK_FALSE;
-    configInfo.multisampleInfo.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    configInfo.multisampleInfo.sampleShadingEnable = VK_TRUE;
+    configInfo.multisampleInfo.rasterizationSamples = m_targetSwapchain->GetAntialiasingMethod<Msaa>()->GetSamplesCount();
     configInfo.multisampleInfo.minSampleShading = 1.0f; // Optional
     configInfo.multisampleInfo.pSampleMask = nullptr; // Optional
     configInfo.multisampleInfo.alphaToCoverageEnable = VK_FALSE; // Optional

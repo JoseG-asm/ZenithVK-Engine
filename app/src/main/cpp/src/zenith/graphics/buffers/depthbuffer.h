@@ -7,12 +7,13 @@ namespace ZenithVK::Graphics {
     class Device;
     class Swapchain;
     class CommandBuffer;
+    class Msaa;
 }
 
 namespace ZenithVK::Graphics {
     class DepthBuffer {
     public:
-        DepthBuffer(Device* device, Swapchain* swapchain);
+        DepthBuffer(Device* device, Msaa* aliasingAttachment, Swapchain* swapchain);
         ~DepthBuffer();
 
         VkFormat GetDepthBufferFormat() {
@@ -28,6 +29,7 @@ namespace ZenithVK::Graphics {
 
         Device* m_vulkanDevice;
         Swapchain* m_vulkanSwapChain;
+        Msaa* m_msaaAttachment;
 
 
         VkFormat m_depthFormat;

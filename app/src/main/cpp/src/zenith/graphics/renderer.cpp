@@ -15,10 +15,11 @@
 #include "graphics/descriptors/descriptorset.h"
 #include "core/components/transform.h"
 #include "core/components/renderable.h"
+#include "core/components/entity.h"
 #include "core/components/scene.h"
+#include "core/components/command_encoder.h"
 #include "graphics/driver.h"
 #include "graphics/util.h"
-
 
 ZenithVK::Graphics::Util::Log logger(ANDROID_LOG_ERROR, "ZenithVK Renderer");
 
@@ -28,12 +29,17 @@ ZenithVK::Graphics::Renderer::Renderer(ANativeWindow *window) : m_running(false)
 
     m_vulkanInstance = std::make_unique<Graphics::Instance>(false);
 
+    // real metrics
+    u32 width  = ANativeWindow_getWidth(window);
+    u32 height = ANativeWindow_getHeight(window);
+
     m_vulkanSurfaceInstance = std::make_unique<Android::Surface>(m_vulkanInstance->GetInstance(),
                                                                  window);
 
     VkPhysicalDeviceFeatures req_features{};
     //  req_features.fillModeNonSolid = VK_TRUE;
-    //  req_features.samplerAnisotropy = VK_TRUE;
+    req_features.samplerAnisotropy = VK_TRUE;
+    req_features.sampleRateShading = VK_TRUE;
 
     std::vector<const char *> req_extensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
 
@@ -46,6 +52,8 @@ ZenithVK::Graphics::Renderer::Renderer(ANativeWindow *window) : m_running(false)
 
     m_vulkanCommandBufferInstance = std::make_unique<Graphics::CommandBuffer>(
             m_vulkanDeviceInstance.get());
+
+    VkExtent2D customExtent{width, height};
 
     m_vulkanSwapchainInstance = std::make_unique<Graphics::Swapchain>(nullptr,
                                                                       m_vulkanDeviceInstance.get(),
@@ -62,6 +70,7 @@ ZenithVK::Graphics::Renderer::Renderer(ANativeWindow *window) : m_running(false)
                                                                     "/data/data/com.mcdev.zenithengine/files/triangle.vert.spv");
 
     // create all primary command buffers to frames
+    m_descriptorSetsInstance->allocateDescriptorSets();
     m_vulkanCommandBufferInstance->createCommandBuffers(m_vulkanSwapchainInstance.get());
 
     // create new scene
@@ -69,6 +78,17 @@ ZenithVK::Graphics::Renderer::Renderer(ANativeWindow *window) : m_running(false)
                                       m_descriptorSetsInstance.get(),
                                       m_vulkanSwapchainInstance.get(), m_vulkanDeviceInstance.get(),
                                       m_vulkanCommandBufferInstance.get());
+
+    //EntityID cube = m_scene->newEntity();
+   // m_scene->addComponent<Camera>(cube);
+   // m_scene->addComponent<Transform>(cube);
+   // m_scene->addComponent<Sampler2D>(cube);
+   // m_scene->addComponent<TextureLoader>(cube,
+      //                                   "/data/data/com.mcdev.zenithengine/files/statue.jpg");
+
+    //m_scene->addComponent<MeshManager>(cube);
+    //m_scene->addComponent<CommandEncoder>(cube);
+
     // new renderable object
     auto object = std::make_unique<Renderable>(m_vulkanPipelineInstance.get(),
                                                m_descriptorSetsInstance.get(),
@@ -90,17 +110,17 @@ void ZenithVK::Graphics::Renderer::renderer() {
     m_renderThread = std::thread([this] {
         while (m_running.load()) {
             // draw scene
-            m_scene->drawScene();
+            m_scene->update(m_scene->GetDeltaDeviation(), [] (float deltaTime, Scene* scene) {
+            //    scene->GetObject("cube")->GetTransform()->rotate({0.0f, scene->GetDeltaDeviation() * glm::radians(45.0f), 0.0f});
+            });
 
-            m_scene->GetComponent("cube")->rotate({0.0f, m_scene->GetDeltaDeviation() * glm::radians(45.0f), 0.0f});
+            m_scene->drawScene();
 
             m_fps = 1.0f / m_scene->GetDeltaDeviation();
             m_totalFrameTime = m_scene->GetDeltaDeviation();
 
             g_fps = m_fps;
-            g_frameTime = m_totalFrameTime;
-
-            logger >> "FPS: " >> g_fps >> "\n";
+            g_frameTime = m_scene->GetDeltaDeviation();
         }
     });
 }
@@ -127,14 +147,14 @@ ZenithVK::Graphics::Renderer::~Renderer() {
 
 extern "C"
 JNIEXPORT jfloat JNICALL
-Java_com_mcdev_zenithengine_ui_activities_EngineVulkanRendererActivity_getCurrentFPS(JNIEnv *env,
+Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_getCurrentFPS(JNIEnv *env,
                                                                                      jobject thiz) {
     return g_fps;
 }
 
 extern "C"
 JNIEXPORT jfloat JNICALL
-Java_com_mcdev_zenithengine_ui_activities_EngineVulkanRendererActivity_getCurrentFrameTime(
+Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_getCurrentFrameTime(
         JNIEnv *env, jobject thiz) {
     return g_frameTime;
 }

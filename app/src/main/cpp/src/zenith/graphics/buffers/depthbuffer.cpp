@@ -2,11 +2,12 @@
 
 #include "graphics/devices/device.h"
 #include "graphics/renderpass/swapchain.h"
+#include "graphics/antialiasing/msaa.h"
 #include "graphics/util.h"
 #include "graphics/driver.h"
 
-ZenithVK::Graphics::DepthBuffer::DepthBuffer(ZenithVK::Graphics::Device *device, Swapchain* swapchain)
-        : m_vulkanDevice(device), m_vulkanSwapChain(swapchain)
+ZenithVK::Graphics::DepthBuffer::DepthBuffer(Device *device, Msaa* aliasingAttachment, Swapchain* swapchain)
+        : m_vulkanDevice(device), m_vulkanSwapChain(swapchain), m_msaaAttachment(aliasingAttachment)
 {
     m_getPhysicalDeviceFormatProperties = Driver::GetDriver().GetProcAddr<PFN_vkGetPhysicalDeviceFormatProperties>("vkGetPhysicalDeviceFormatProperties");
     m_createImageView = Driver::GetDriver().GetProcAddr<PFN_vkCreateImageView>("vkCreateImageView");
@@ -53,7 +54,7 @@ void ZenithVK::Graphics::DepthBuffer::createDepthResources() {
 
     auto swapDetails = m_vulkanSwapChain->GetSwapchainDetails();
     auto swapChainExtent = swapDetails.extent;
-    m_vulkanSwapChain->createImage(swapChainExtent.width, swapChainExtent.height, m_depthFormat, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, m_depthImage, m_depthImageMemory);
+    m_vulkanSwapChain->createImage(swapChainExtent.width, swapChainExtent.height, m_depthFormat, m_msaaAttachment->GetSamplesCount(), VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, m_depthImage, m_depthImageMemory);
 
     VkImageViewCreateInfo viewInfo{};
     viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;

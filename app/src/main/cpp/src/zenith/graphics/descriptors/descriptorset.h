@@ -16,26 +16,51 @@ namespace ZenithVK::Graphics {
         DescriptorSet(Device* device, Swapchain* swapchain);
         ~DescriptorSet();
 
-        VkDescriptorSetLayout& GetDescriptorSetLayout() {
-            return m_vulkanDescriptorSetLayout;
+        VkDescriptorSetLayout GetTransformDescriptorSetLayout() {
+            return m_vulkanTransformDescriptorSetLayout;
         }
 
-        VkDescriptorSet GetDescriptorSet(u32 index) {
-            return m_vulkanDescriptorSets[index];
+        VkDescriptorSetLayout& GetCameraDescriptorSetLayout() {
+            return m_vulkanCameraDescriptorSetLayout;
         }
 
-        void createDescriptorSets(UniformBuffer* uniformBuffer, TextureLoader* texture);
+        VkDescriptorSetLayout& GetTextureDescriptorSetLayout() {
+            return m_vulkanTextureDescriptorSetLayout;
+        }
+
+        VkDescriptorSet GetCameraDescriptorSet(u32 index) {
+            return m_cameraDescriptorSets[index];
+        }
+
+        VkDescriptorSet GetTransformDescriptorSet(u32 index) {
+            return m_transformDescriptorSets[index];
+        }
+
+        VkDescriptorSet allocateDescriptorSet();
+        void allocateDescriptorSets();
+
+        void bindCameraSets(UniformBuffer* cameraUbo);
+        void bindTransformSets(UniformBuffer* transformUbo);
 
     private:
-        void createDescriptorSetLayout();
+        void createTextureDescriptorSetLayout();
+        void createCameraDescriptorSetLayout();
+        void createTransformDescriptorSetLayout();
         void createDescriptorPool();
 
         Device* m_vulkanDevice;
         Swapchain* m_vulkanSwapChain;
 
-        VkDescriptorSetLayout m_vulkanDescriptorSetLayout;
+        VkDescriptorSetLayout m_vulkanCameraDescriptorSetLayout;
+        VkDescriptorSetLayout m_vulkanTransformDescriptorSetLayout;
+        VkDescriptorSetLayout m_vulkanTextureDescriptorSetLayout;
         VkDescriptorPool m_vulkanDescriptorPool;
-        std::vector<VkDescriptorSet> m_vulkanDescriptorSets;
+
+        // camera sets
+        std::vector<VkDescriptorSet> m_cameraDescriptorSets;
+
+        // transform sets
+        std::vector<VkDescriptorSet> m_transformDescriptorSets;
 
         // functions
         PFN_vkCreateDescriptorSetLayout m_createDescriptorSetLayout = nullptr;

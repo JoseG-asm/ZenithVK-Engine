@@ -16,12 +16,9 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.ZenithVKEngine">
         <activity
-            android:name=".ui.activities.FilamentBackendActivity"
-            android:exported="false"
-            android:theme="@style/Theme.ZenithVKEngine" />
-        <activity
             android:name=".ui.activities.ZenithBackendActivity"
             android:exported="false"
+            android:screenOrientation="landscape"
             android:theme="@style/Theme.ZenithVKEngine" />
         <activity
             android:name=".ui.main.MainActivity"

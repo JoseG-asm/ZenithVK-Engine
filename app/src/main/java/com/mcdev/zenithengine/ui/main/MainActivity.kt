@@ -4,7 +4,6 @@ import android.content.Intent
 import androidx.appcompat.app.AppCompatActivity
 import android.os.Bundle
 import com.mcdev.zenithengine.databinding.ActivityMainBinding
-import com.mcdev.zenithengine.ui.activities.FilamentBackendActivity
 import com.mcdev.zenithengine.ui.activities.ZenithBackendActivity
 
 class MainActivity : AppCompatActivity() {
@@ -20,10 +19,6 @@ class MainActivity : AppCompatActivity() {
         binding.apply {
             buttonOpenZenithBackend.setOnClickListener {
                 startActivity(Intent(this@MainActivity, ZenithBackendActivity::class.java))
-            }
-
-            buttonOpenFilamentBackend.setOnClickListener {
-                startActivity(Intent(this@MainActivity, FilamentBackendActivity::class.java))
             }
         }
     }

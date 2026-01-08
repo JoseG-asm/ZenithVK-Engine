@@ -39,13 +39,6 @@ namespace ZenithVK::Graphics {
     };
 
     struct Vertex {
-        // inputs
-        // mvp transforms each vertex
-        struct alignas(16) UniformBufferObject {
-            glm::mat4 view;
-            glm::mat4 proj;
-        };
-
         // x, y, z
         glm::vec3 position;
 
@@ -95,19 +88,28 @@ namespace ZenithVK::Graphics {
         UniformBuffer(Device *device, Swapchain* swapchain);
         ~UniformBuffer();
 
-        Buffer* GetUboBuffer(u32 index) {
-            return uniformBuffers[index].get();
+        Buffer* GetUboCameraBuffer(u32 index) {
+            return uniformCameraBuffers[index].get();
         }
 
-        void allocateBuffer();
+        Buffer* GetUboTransformBuffer(u32 index) {
+            return uniformTransformBuffers[index].get();
+        }
 
-        void update(float deltaTime, u32 currentImage, glm::vec3 cameraPos);
+        void allocateCameraBuffer();
+        void updateCameraBuffer(float deltaTime, u32 currentImage, glm::vec3 cameraPos);
+
+        void allocateTransformBuffer();
+        void updateTransformBuffer(float deltaTime, u32 currentImage, glm::mat4 model);
+
 
     public:
         Device *m_vulkanDevice;
         Swapchain* m_vulkanSwapChain;
 
-        std::vector<std::unique_ptr<Buffer>> uniformBuffers;
+        std::vector<std::unique_ptr<Buffer>> uniformCameraBuffers;
+        std::vector<std::unique_ptr<Buffer>> uniformTransformBuffers;
+
     };
 
     class VertexBuffer {
