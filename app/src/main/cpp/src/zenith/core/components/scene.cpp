@@ -32,8 +32,8 @@ ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
         m_commandBuffers(commandBuffer) {
     // helpers functions first
     m_resetFences = Driver::GetDriver().GetProcAddr<PFN_vkResetFences>("vkResetFences");
-    m_destroySemaphore = Driver::GetDriver().GetProcAddr<PFN_vkDestroySemaphore>(
-            "vkDestroySemaphore");
+    m_deviceWaitIdle = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle");
+    m_destroySemaphore = Driver::GetDriver().GetProcAddr<PFN_vkDestroySemaphore>("vkDestroySemaphore");
     m_destroyFence = Driver::GetDriver().GetProcAddr<PFN_vkDestroyFence>("vkDestroyFence");
     m_createSemaphore = Driver::GetDriver().GetProcAddr<PFN_vkCreateSemaphore>("vkCreateSemaphore");
     m_createFence = Driver::GetDriver().GetProcAddr<PFN_vkCreateFence>("vkCreateFence");
@@ -63,23 +63,27 @@ ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
     VkSemaphoreCreateInfo semInfo{};
     semInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
 
-    m_createSemaphore(m_vulkanDevice->GetDevice(), &semInfo, nullptr, &m_imageAvaibleSemaphore);
-    m_createSemaphore(m_vulkanDevice->GetDevice(), &semInfo, nullptr, &m_renderFinishedSemaphore);
-
     VkFenceCreateInfo fenceInfo{};
     fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
 
-    m_createFence(m_vulkanDevice->GetDevice(), &fenceInfo, nullptr, &m_lockFence);
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+        m_createSemaphore(m_vulkanDevice->GetDevice(), &semInfo, nullptr, &m_imageAvailableSemaphores[i]);
+        m_createSemaphore(m_vulkanDevice->GetDevice(), &semInfo, nullptr, &m_renderFinishedSemaphores[i]);
+        m_createFence(m_vulkanDevice->GetDevice(), &fenceInfo, nullptr, &m_inFlightFences[i]);
+    }
+
 }
 
 ZenithVK::Graphics::Scene::~Scene() {
     m_renderablesMap.clear();
 
     // destroy sync objects
-    m_destroySemaphore(m_vulkanDevice->GetDevice(), m_renderFinishedSemaphore, nullptr);
-    m_destroySemaphore(m_vulkanDevice->GetDevice(), m_imageAvaibleSemaphore, nullptr);
-    m_destroyFence(m_vulkanDevice->GetDevice(), m_lockFence, nullptr);
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+        m_destroySemaphore(m_vulkanDevice->GetDevice(), m_renderFinishedSemaphores[i], nullptr);
+        m_destroySemaphore(m_vulkanDevice->GetDevice(), m_imageAvailableSemaphores[i], nullptr);
+        m_destroyFence(m_vulkanDevice->GetDevice(), m_inFlightFences[i], nullptr);
+    }
 }
 
 
@@ -248,7 +252,7 @@ void ZenithVK::Graphics::Scene::computeDeltaDeviation() {
 void ZenithVK::Graphics::Scene::drawScene() {
     // get free image to render
     // wait fences
-    m_vulkanSwapchain->acquireNextImage(m_imageAvaibleSemaphore, &m_lockFence,
+    m_vulkanSwapchain->acquireNextImage(m_imageAvailableSemaphores[m_currentFrame], &m_inFlightFences[m_currentFrame],
                                         &m_swapChainImageIndex);
 
     // record secondary command buffers if necessary
@@ -269,11 +273,14 @@ void ZenithVK::Graphics::Scene::drawScene() {
     auto cmdFrame = m_commandBuffers->GetCommandBuffer(m_swapChainImageIndex);
 
     // submit the frame command buffer + secondary buffers of scene objects
-    m_commandBuffers->submit(cmdFrame, m_imageAvaibleSemaphore, m_renderFinishedSemaphore,
-                             m_lockFence);
+    m_commandBuffers->submit(cmdFrame, m_imageAvailableSemaphores[m_currentFrame], m_renderFinishedSemaphores[m_currentFrame],
+                             m_inFlightFences[m_currentFrame]);
 
     // present frame
-    m_vulkanSwapchain->queuePresent(m_renderFinishedSemaphore, &m_swapChainImageIndex);
+    m_vulkanSwapchain->queuePresent(m_renderFinishedSemaphores[m_currentFrame], &m_swapChainImageIndex);
+
+    // next frame
+    m_currentFrame = (m_currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
 
     // delta time deviation
     m_actualTime = std::chrono::high_resolution_clock::now();

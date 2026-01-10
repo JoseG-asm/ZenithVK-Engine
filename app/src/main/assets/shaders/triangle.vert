@@ -6,7 +6,7 @@ layout(set = 0, binding = 0) uniform UniformBufferObject {
     mat4 proj;
 } ubo;
 
-layout(set = 2, binding = 0) uniform ObjectTransform {
+layout(std140, set = 2, binding = 0) uniform ObjectTransform {
     mat4 model;
 } obj;
 

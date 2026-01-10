@@ -10,6 +10,9 @@
 #include "graphics/textures/texture.h"
 #include "graphics/descriptors/descriptorset.h"
 #include "graphics/buffers/buffer.h"
+#include "graphics/util.h"
+
+ZenithVK::Graphics::Util::Log c_logger(ANDROID_LOG_ERROR, "ZenithVK Renderer");
 
 ZenithVK::Graphics::CommandEncoder::CommandEncoder(MeshManager* mesh,
                                                    TextureLoader* textureLoader,
@@ -112,14 +115,11 @@ void ZenithVK::Graphics::CommandEncoder::recordCommands(u32 imageIndex) {
             0, nullptr
     );
 
-    // if have mesh
-    if(m_objectMesh != nullptr) {
-        VkBuffer vertexBuffers[] = {m_objectMesh->GetVertexBuffer()->GetDeviceBuffer()->GetBuffer()};
-        VkDeviceSize offsets[] = {0};
-        m_cmdBindVertexBuffers(m_objectDrawCommands[imageIndex]->commandBuffer, 0, 1, vertexBuffers,
+    VkBuffer vertexBuffers[] = {m_objectMesh->GetVertexBuffer()->GetDeviceBuffer()->GetBuffer()};
+    VkDeviceSize offsets[] = {0};
+    m_cmdBindVertexBuffers(m_objectDrawCommands[imageIndex]->commandBuffer, 0, 1, vertexBuffers,
                                offsets);
-        m_cmdDraw(m_objectDrawCommands[imageIndex]->commandBuffer, (u32) m_objectMesh->GetVertexData().size(), 1,0, 0);
-    }
+    m_cmdDraw(m_objectDrawCommands[imageIndex]->commandBuffer, (u32) m_objectMesh->GetVertexData().size(), 1,0, 0);
 
     m_endCommandBuffer(m_objectDrawCommands[imageIndex]->commandBuffer);
     // recorded state

@@ -2,6 +2,9 @@
 
 #include "core/engine.h"
 
+#include "graphics/pipelines/shader.h"
+
+
 // forward declarations
 namespace ZenithVK::Graphics {
     class Renderable;
@@ -12,7 +15,7 @@ namespace ZenithVK::Graphics {
     class CommandBuffer;
     class Entity;
     struct Transform;
-    struct Vertex;
+    // struct Vertex;
     class Sampler2D;
     class TextureLoader;
     class MeshManager;
@@ -74,9 +77,14 @@ namespace ZenithVK::Graphics {
         u32 m_swapChainImageIndex = 0;
 
         // synchronization
-        VkSemaphore m_renderFinishedSemaphore;
-        VkSemaphore m_imageAvaibleSemaphore;
-        VkFence m_lockFence;
+        static const int MAX_FRAMES_IN_FLIGHT = 2; // double buffer
+
+        VkSemaphore m_renderFinishedSemaphores[MAX_FRAMES_IN_FLIGHT];
+        VkSemaphore m_imageAvailableSemaphores[MAX_FRAMES_IN_FLIGHT];
+        VkFence m_inFlightFences[MAX_FRAMES_IN_FLIGHT];
+
+        // current frame in process
+        size_t m_currentFrame = 0;
 
         // ecs system
         std::unique_ptr<Entity> m_entityManager;
@@ -96,6 +104,7 @@ namespace ZenithVK::Graphics {
         PFN_vkCreateFence m_createFence = nullptr;
         PFN_vkDestroyFence m_destroyFence = nullptr;
         PFN_vkResetFences m_resetFences = nullptr;
+        PFN_vkDeviceWaitIdle m_deviceWaitIdle = nullptr;
 
     };
 }

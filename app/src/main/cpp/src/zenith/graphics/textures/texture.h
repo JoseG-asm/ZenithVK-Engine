@@ -1,3 +1,6 @@
+/**
+ * @author JoseG asm
+ */
 #pragma once
 
 #include "core/engine.h"

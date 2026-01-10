@@ -35,7 +35,7 @@ namespace ZenithVK::Graphics {
         GFunctions m_globalFunctions;
 
         static Driver& GetDriver() {
-            Driver instance;
+            static Driver instance;
             return instance;
         }
 

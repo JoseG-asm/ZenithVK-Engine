@@ -11,8 +11,9 @@ namespace ZenithVK::Graphics {
 }
 
 namespace ZenithVK::Graphics {
-    struct ObjectTransform {
-        alignas(16) glm::mat4 model;
+    // represents mat4 matrix expected by the shader set in binding = 0, set = 2
+    struct alignas(16) ObjectTransform {
+        glm::mat4 model;
     };
 
     struct Transform {

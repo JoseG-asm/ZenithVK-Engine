@@ -59,7 +59,7 @@ namespace ZenithVK::Graphics {
         std::unique_ptr<CommandPool> m_commandBufferAllocator;
 
         // allocator instance from m_commandBufferAllocator
-        VkCommandPool m_buffersAllocator{nullptr};
+        VkCommandPool m_buffersAllocator;
 
         std::vector<VkCommandBuffer> m_commandBuffers;
         std::vector<PrimaryCommandBuffer> m_commandBuffersManager{};

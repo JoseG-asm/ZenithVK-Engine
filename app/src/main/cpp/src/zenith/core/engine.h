@@ -20,6 +20,7 @@
 #include <sstream>
 #include <ostream>
 #include <ranges>
+#include <expected>
 #include <stdexcept>
 #include <thread>
 #include <thread>
@@ -54,6 +55,14 @@
 namespace ZenithVK::Core {
     // foward declarations
     class Application;
+
+    /**
+     * same concept specialization
+     * @tparam A first type
+     * @tparam B second type
+     */
+    template<typename A, typename B>
+    concept Same = std::is_same_v<A, B>;
 
     class IEngine {
     public:

@@ -37,7 +37,7 @@ ZenithVK::Graphics::Renderer::Renderer(ANativeWindow *window) : m_running(false)
                                                                  window);
 
     VkPhysicalDeviceFeatures req_features{};
-    //  req_features.fillModeNonSolid = VK_TRUE;
+    req_features.fillModeNonSolid = VK_TRUE;
     req_features.samplerAnisotropy = VK_TRUE;
     req_features.sampleRateShading = VK_TRUE;
 
@@ -97,6 +97,7 @@ ZenithVK::Graphics::Renderer::Renderer(ANativeWindow *window) : m_running(false)
                                                m_vulkanCommandBufferInstance.get(),
                                                "/data/data/com.mcdev.zenithengine/files/statue.jpg");
 
+
     m_scene->addObject({"cube", std::move(object)});
 
 }
@@ -109,12 +110,10 @@ void ZenithVK::Graphics::Renderer::renderer() {
     m_running.store(true);
     m_renderThread = std::thread([this] {
         while (m_running.load()) {
-            // draw scene
-            m_scene->update(m_scene->GetDeltaDeviation(), [] (float deltaTime, Scene* scene) {
-            //    scene->GetObject("cube")->GetTransform()->rotate({0.0f, scene->GetDeltaDeviation() * glm::radians(45.0f), 0.0f});
-            });
-
             m_scene->drawScene();
+            m_scene->update(m_scene->GetDeltaDeviation(), [] (float deltaTime, Scene* scene) {
+                scene->GetObject("cube")->GetTransform()->rotate({0.0f, deltaTime * glm::radians(45.0f), 0.0f});
+            });
 
             m_fps = 1.0f / m_scene->GetDeltaDeviation();
             m_totalFrameTime = m_scene->GetDeltaDeviation();

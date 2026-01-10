@@ -107,7 +107,6 @@ void ZenithVK::Graphics::UniformBuffer::allocateCameraBuffer() {
     auto imageCount = m_vulkanSwapChain->GetSwapchainDetails().imageCount;
     VkDeviceSize bufferSize = sizeof(Camera::UniformBufferObject);
 
-    uniformTransformBuffers.resize(imageCount);
     uniformCameraBuffers.resize(imageCount);
 
     for (size_t i = 0; i < imageCount; i++) {
@@ -144,7 +143,6 @@ void ZenithVK::Graphics::UniformBuffer::allocateTransformBuffer() {
     auto imageCount = m_vulkanSwapChain->GetSwapchainDetails().imageCount;
     VkDeviceSize bufferSize = sizeof(ObjectTransform);
 
-    uniformCameraBuffers.resize(imageCount);
     uniformTransformBuffers.resize(imageCount);
 
     for (size_t i = 0; i < imageCount; i++) {
@@ -160,6 +158,5 @@ void ZenithVK::Graphics::UniformBuffer::updateTransformBuffer(float deltaTime, u
                                                               glm::mat4 model) {
     glm::mat4 data = model;
     memcpy(uniformTransformBuffers[currentImage]->GetMappedPtr(), &data, sizeof(ObjectTransform));
-
 }
 

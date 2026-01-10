@@ -12,6 +12,7 @@ navigationFragmentKtx = "2.6.0"
 navigationUiKtx = "2.6.0"
 filament = "1.66.0"
 firebaseCrashlyticsBuildtools = "3.0.6"
+materialVersion = "1.13.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -26,6 +27,7 @@ androidx-navigation-ui-ktx = { group = "androidx.navigation", name = "navigation
 filament = { group = "com.google.android.filament", name = "filament-android", version.ref = "filament" }
 firebase-crashlytics-buildtools = { group = "com.google.firebase", name = "firebase-crashlytics-buildtools", version.ref = "firebaseCrashlyticsBuildtools" }
 filament-utils = { group="com.google.android.filament", name="filament-utils-android", version.ref="filament" }
+google-material = { group = "com.google.android.material", name = "material", version.ref = "materialVersion" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

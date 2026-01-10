@@ -59,6 +59,7 @@ void ZenithVK::Graphics::Pipeline::createGraphicsPipeline(VkShaderModule fragmen
 
 
     // texture and global
+    // set 0, 1, 2 (Camera, Texture, Transform)
     std::vector<VkDescriptorSetLayout> layouts{ m_uboDescriptorSet->GetCameraDescriptorSetLayout(), m_uboDescriptorSet->GetTextureDescriptorSetLayout(), m_uboDescriptorSet->GetTransformDescriptorSetLayout()};
     VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
     pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;

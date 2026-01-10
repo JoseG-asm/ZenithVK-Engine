@@ -22,6 +22,7 @@ class ZenithApplication() : Application() {
         copyAssetToFilesFlat(this, "shaders/triangle.vert.spv")
         copyAssetToFilesFlat(this, "shaders/triangle.frag.spv")
         copyAssetToFilesFlat(this, "textures/statue.jpg")
+        copyAssetToFilesFlat(this, "textures/grass.jpg")
         copyAssetToFilesFlat(this, "textures/dummy.jpg")
     }
 

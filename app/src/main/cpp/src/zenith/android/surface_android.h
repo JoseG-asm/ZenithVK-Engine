@@ -1,8 +1,17 @@
-#pragma once
+/**
+ * @author Jose Gabriel
+ */
 
+#pragma once
 #include "core/engine.h"
 
-// forward declarition
+/**
+ * this little api handles connection between a SurfaceView of android and VkSurfaceKHR object vulkan which is necessary to all render operations
+ */
+
+/**
+ * forward declarations
+ */
 namespace ZenithVK::Graphics {
     class Instance;
 }
