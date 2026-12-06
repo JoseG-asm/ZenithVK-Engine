@@ -1,0 +1,99 @@
+# ZenithVK As-Is Architecture
+
+ZenithVK is an Android application with its own native Vulkan renderer. The active demo builds one scene in C++, uploads a four-vertex quad and a texture, and submits a rotating textured draw through a `SurfaceView`. The object's tag is `"cube"`; its geometry is a quad. The entity/component implementation is compiled and its managers are constructed, but the demo builds and draws a `Renderable`.
+
+**Historical baseline:** [Technical Audit](TECHNICAL_AUDIT.md) records Git commit `92a8d4d24c66936419e4e18dd64301e8b89ac1c7`. These chapters explain the first-party source inspected for this documentation and link back to that audit for findings and severity. The source walkthroughs and diagrams describe paths in the code; they are not evidence of a successful build, a device run, or matching GLSL and packaged SPIR-V.
+
+## Engine map
+
+```mermaid
+flowchart LR
+    subgraph Android["Android application"]
+        Bootstrap["ZenithApplication: load native library and extract assets"]
+        Launcher["MainActivity: open ZenithBackendActivity"]
+        Holder["ZenithBackendActivity: SurfaceHolder callbacks"]
+    end
+    subgraph Native["Native engine"]
+        JNI["JNI: ANativeWindow and Engine"]
+        Core["Engine and Application"]
+        Renderer["Renderer: context and render thread"]
+        Scene["Scene: frame and Renderable traversal"]
+        Components["Typed component managers"]
+        Vulkan["Vulkan wrappers: device, resources, commands and WSI"]
+    end
+    GPU["Graphics queue and GPU"]
+    WSI["Presentation"]
+    Bootstrap --> Launcher
+    Launcher --> Holder
+    Holder --> JNI
+    JNI --> Core
+    Core --> Renderer
+    Renderer --> Scene
+    Renderer --> Vulkan
+    Scene -->|"records and submits the active draw"| Vulkan
+    Scene -->|"constructs managers; entity traversal is experimental"| Components
+    Vulkan -->|"submit graphics work"| GPU
+    Vulkan -->|"queue a presentation request"| WSI
+    GPU -->|"signal the semaphore awaited by presentation"| WSI
+```
+
+The arrows describe responsibilities and calls, not ownership or wall-clock timing. The [ownership graph](architecture/engine-lifecycle-and-ownership.md#ownership-and-dependencies) and [frame timeline](architecture/frame-lifecycle-and-synchronization.md#two-slots-and-independent-image-indices) make those distinctions.
+
+## Chapters
+
+| Chapter | Question it answers |
+| --- | --- |
+| [Android, JNI, and the Render Thread](architecture/android-lifecycle.md) | How does an Android surface reach native code, and which thread initializes, renders, and shuts down? |
+| [Engine Lifetime and Resource Ownership](architecture/engine-lifecycle-and-ownership.md) | What is created first, who owns or borrows it, and in what order is it released? |
+| [Swapchain, Render Targets, and Graphics Pipeline](architecture/render-targets-and-pipeline.md) | Which image is drawn into, how are depth and MSAA attached, and what does the graphics pipeline do to a vertex? |
+| [Frame Lifecycle and CPU/GPU Synchronization](architecture/frame-lifecycle-and-synchronization.md) | What happens between acquire and present, and which completion guarantee belongs to each resource? |
+| [Command Buffer Recording, Caching, and Reuse](architecture/command-buffers.md) | What is in a primary or secondary command buffer, and when can a recording be kept? |
+| [Descriptor Allocation and Shader Bindings](architecture/descriptors-and-shaders.md) | How does a camera, model matrix, or texture become visible to the GLSL program? |
+| [Vulkan Memory, Staging, and Uploads](architecture/memory-and-uploads.md) | How does CPU data get into buffers or images, and when is the allocation or staging buffer safe to use or release? |
+| [Scene, Renderables, and Experimental Entities](architecture/scene-and-components.md) | How is the demo composed and drawn, and where does the experimental entity path stop? |
+| [Transformations, Camera, and Projection](architecture/transforms-and-camera.md) | How do local coordinates become framebuffer coordinates, and how are the matrices produced? |
+
+### Reading routes
+
+1. **Returning to the project:** start with [Android](architecture/android-lifecycle.md), then [engine lifetime](architecture/engine-lifecycle-and-ownership.md), then follow [one frame](architecture/frame-lifecycle-and-synchronization.md#one-frame-through-the-source). This traces the Activity to the first graphics submission and presentation request, assuming initialization succeeds.
+2. **Follow a vertex and a texture:** start with [the demo object](architecture/scene-and-components.md#the-active-renderable-path), follow [uploads](architecture/memory-and-uploads.md), and read [the shader interface](architecture/descriptors-and-shaders.md#the-shader-interface) and [sampler configuration](architecture/descriptors-and-shaders.md#texture-sampling). Continue through [coordinate spaces](architecture/transforms-and-camera.md#coordinate-spaces), [rasterization and resolve](architecture/render-targets-and-pipeline.md#graphics-pipeline-and-draw), and [submission and presentation](architecture/frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
+3. **Investigate a symptom or plan a change:**
+
+   | Question or symptom | Start here |
+   | --- | --- |
+   | Opening or closing the viewport blocks, or reopening it breaks | [Surface callbacks](architecture/android-lifecycle.md#surface-callbacks) and [teardown](architecture/engine-lifecycle-and-ownership.md#teardown) |
+   | The first frame has undefined transforms or a frame stalls | [Synchronization and frame order](architecture/frame-lifecycle-and-synchronization.md) and [descriptor pool capacity](architecture/descriptors-and-shaders.md#pool-capacity) |
+   | A replacement or second object uses the wrong resources | [Command cache dependencies](architecture/command-buffers.md#what-gets-cached) and [descriptor writes](architecture/descriptors-and-shaders.md#writing-descriptors) |
+   | An entity exists but draws nothing | [The experimental entity path](architecture/scene-and-components.md#the-experimental-entity-path) |
+   | The viewport, depth, texture, or projection looks wrong | [Swapchain selection](architecture/render-targets-and-pipeline.md#swapchain-selection), [texture upload](architecture/memory-and-uploads.md#texture-upload), and [camera projection](architecture/transforms-and-camera.md#camera-projection) |
+   | A C++ change is being prepared | Read the [C++ coding standards](CODING_STANDARDS.md), the relevant chapter, and its linked [audit findings](TECHNICAL_AUDIT.md). |
+
+## Symbol lookup
+
+| Symbol | Source | Walkthrough |
+| --- | --- | --- |
+| `onSurfaceCreated`, `onSurfaceChanged`, `onSurfaceDestroyed` | [ZenithBackendActivity.kt](../app/src/main/java/com/mcdev/zenithengine/ui/activities/ZenithBackendActivity.kt#L45-L75), [native-lib.cpp](../app/src/main/cpp/native-lib.cpp#L10-L37) | [Surface callbacks](architecture/android-lifecycle.md#surface-callbacks) |
+| `Engine::run`, `Application::onInitRenderer`, `Renderer::Renderer`, `Renderer::~Renderer` | [engine.cpp](../app/src/main/cpp/src/zenith/core/engine.cpp#L7-L19), [application.cpp](../app/src/main/cpp/src/zenith/core/application.cpp#L5-L21), [renderer.cpp](../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L26-L144) | [Initialization](architecture/engine-lifecycle-and-ownership.md#initialization) and [teardown](architecture/engine-lifecycle-and-ownership.md#teardown) |
+| `Swapchain::createSwapchain`, `Pipeline::createGraphicsPipeline` | [swapchain.cpp](../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L66-L220), [pipeline.cpp](../app/src/main/cpp/src/zenith/graphics/pipelines/pipeline.cpp#L37-L203) | [Swapchain selection](architecture/render-targets-and-pipeline.md#swapchain-selection) and [pipeline state](architecture/render-targets-and-pipeline.md#graphics-pipeline-and-draw) |
+| `Renderer::renderer`, `Scene::drawScene`, `Scene::update` | [renderer.cpp](../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L108-L125), [scene.cpp](../app/src/main/cpp/src/zenith/core/components/scene.cpp#L252-L314) | [CPU/GPU frame order](architecture/frame-lifecycle-and-synchronization.md#one-frame-through-the-source) |
+| `CommandBuffer::begin/end`, `CommandEncoder::recordCommands` | [commandbuffer.cpp](../app/src/main/cpp/src/zenith/graphics/commandbuffers/commandbuffer.cpp#L83-L132), [command_encoder.cpp](../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L75-L127) | [Primary](architecture/command-buffers.md#primary-recording) and [secondary](architecture/command-buffers.md#secondary-recording) recordings |
+| `DescriptorSet::allocateDescriptorSets`, `bindCameraSets`, `bindTransformSets` | [descriptorset.cpp](../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L145-L230) | [Pool capacity](architecture/descriptors-and-shaders.md#pool-capacity) and [descriptor writes](architecture/descriptors-and-shaders.md#writing-descriptors) |
+| `Buffer::allocateBuffer`, `VertexBuffer::copyStagingToDeviceBuffer`, `TextureLoader::load` | [buffer.cpp](../app/src/main/cpp/src/zenith/graphics/buffers/buffer.cpp#L25-L64), [shader.cpp](../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L74-L86), [texture.cpp](../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L32-L124) | [Allocation](architecture/memory-and-uploads.md#allocation-and-binding), [vertex upload](architecture/memory-and-uploads.md#vertex-upload), and [texture upload](architecture/memory-and-uploads.md#texture-upload) |
+| `Scene::addObject`, `Scene::newEntity`, `Scene::addComponent` | [scene.cpp, tag map](../app/src/main/cpp/src/zenith/core/components/scene.cpp#L291-L299), [scene.cpp, entities](../app/src/main/cpp/src/zenith/core/components/scene.cpp#L90-L164) | [Active renderables](architecture/scene-and-components.md#the-active-renderable-path) and [experimental entities](architecture/scene-and-components.md#the-experimental-entity-path) |
+| `Transform::getModelMatrix`, `UniformBuffer::updateCameraBuffer` | [transform.h](../app/src/main/cpp/src/zenith/core/components/transform.h#L27-L46), [shader.cpp](../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L121-L140) | [Model transform](architecture/transforms-and-camera.md#model-transform) and [camera projection](architecture/transforms-and-camera.md#camera-projection) |
+
+## Glossary
+
+- **JNI**: Java Native Interface, the boundary between Activity methods and C++ exports. **PFN**: Vulkan's typed function pointer, such as `PFN_vkQueueSubmit`.
+- **Frame slot `f`**: index into the two in-flight synchronization slots. **Image index `i`**: swapchain image returned by acquire. **`N`**: actual swapchain image count. **`R`**: number of active renderables in cost examples.
+- **WSI**: Vulkan Window System Integration, the surface, swapchain, acquire, and presentation interface. The diagrams separate graphics and presentation roles even when both roles use the same queue.
+- **Fence / binary semaphore**: here a fence is waited on by the host for submission completion; a semaphore links the queue or WSI operations that produce and consume an event.
+- **UBO**: uniform buffer object; here it carries camera or model matrices. A descriptor points to a range of the buffer; it is not the matrix data.
+- **Staging**: CPU-writable memory used as the source of a GPU copy. **MSAA**: multisample anti-aliasing, storing multiple samples per pixel for attachment coverage. **Resolve**: producing the single-sampled color result from the multisampled attachment.
+- **NDC**: normalized device coordinates, obtained by dividing clip-space XYZ by clip W before the viewport transform.
+
+## How to read the evidence
+
+**As Implemented** describes calls, control flow, data, and lifetimes visible in the source. **Vulkan Contract** explains the API guarantees the code needs, including requirements the current code does not always enforce. **Inferred Intent** identifies a rationale supported by structure but not confirmed by measurement or developer history. **Known Issues and Validation** links to the audit and separates static defects from device-dependent behavior. **Future Considerations** records local options separately from the As-Is diagrams; it does not define an implementation roadmap.
+
+Sequence arrows to the GPU or presentation lane denote requests or synchronization dependencies as labeled. A host API return is not a completion event. A dashed dependency or `borrows` edge in an ownership graph does not transfer destruction responsibility. Timing examples are illustrative and convey ordering constraints, not measured durations.

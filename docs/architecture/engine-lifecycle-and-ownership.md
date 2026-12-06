@@ -1,0 +1,237 @@
+# Engine Lifetime and Resource Ownership
+
+[Index](../README.md) · Previous: [Android, JNI, and the Render Thread](android-lifecycle.md) · Next: [Swapchain, Render Targets, and Graphics Pipeline](render-targets-and-pipeline.md)
+
+The native engine assembles concrete subsystem wrappers around a single renderer. This chapter traces their construction and destruction and distinguishes C++ ownership from Vulkan handle dependencies. The [Android chapter](android-lifecycle.md#surface-callbacks) explains where the window reference originates; [Frame Lifecycle](frame-lifecycle-and-synchronization.md) explains which work can still be pending after a call returns.
+
+## As Implemented
+
+### Entry and dispatch
+
+[`Engine::Engine`](../../app/src/main/cpp/src/zenith/core/engine.cpp#L7-L19) stores a `unique_ptr<Application>`. `Engine::run` calls initialization first and the main loop entry second; it does not instantiate a thread itself. `Engine` and `Application` implement `IEngine` and `IApplication`. The active path constructs and destroys their concrete types.
+
+Source: [application.cpp, renderer ownership and entry](../../app/src/main/cpp/src/zenith/core/application.cpp#L5-L21).
+
+```cpp
+std::unique_ptr<ZenithVK::Graphics::Renderer> g_renderer;
+
+ZenithVK::Core::Application::Application(ANativeWindow *androidWindow) : m_androidNativeWindow(androidWindow) {
+}
+
+void ZenithVK::Core::Application::onInitRenderer() {
+    g_renderer = std::make_unique<Graphics::Renderer>(m_androidNativeWindow);
+}
+
+void ZenithVK::Core::Application::onMainLoop() {
+    g_renderer->renderer();
+}
+
+void ZenithVK::Core::Application::onCleanup() {
+    // destroy renderer
+    g_renderer.reset();
+}
+```
+
+`Application` borrows the window pointer and manages the **file-global** `g_renderer` through these functions; `Renderer` is not an `Application` data member. The `make_unique` on the right-hand side must finish construction before assignment can replace the previous global value. This matters when Android reports a second `surfaceChanged`.
+
+[`Driver::GetDriver`](../../app/src/main/cpp/src/zenith/graphics/driver.h#L12-L43) creates a function-local static driver. The [driver constructor](../../app/src/main/cpp/src/zenith/graphics/driver.cpp#L3-L13) opens `system/lib64/libvulkan.so` with `dlopen` and resolves initial PFNs with `dlsym`. `Instance` calls the loader entry points, and `Surface` and device enumeration resolve instance functions using `vkGetInstanceProcAddr`. Wrappers store the typed PFNs they use. This permits explicit Vulkan calls without a separate graphics API facade. The current loading and feature checks are not complete; see [audit finding 7](../TECHNICAL_AUDIT.md#7-device-negotiation-and-loader-support-are-incomplete).
+
+### Initialization
+
+[`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L26-L103) runs synchronously before the render thread starts. Follow the dependency order:
+
+| Step | What the constructor does | Why it is needed at that point |
+| --- | --- | --- |
+| 1. Instance and surface | Gets `vkDeviceWaitIdle`, creates `Instance(false)`, reads window dimensions, and constructs `Android::Surface`. | A Vulkan instance gives scope to physical-device queries and creates the WSI surface backed by the existing window. Validation support exists in `Instance`, but the active path passes `false`. |
+| 2. Physical and logical device | Passes the surface, `VK_KHR_swapchain`, and requested `fillModeNonSolid`, `samplerAnisotropy`, and `sampleRateShading` to `PhysicalDevice`; creates `Device` and retrieves graphics and presentation queues. | Presentation support is queried against the actual surface. The logical device and queues must exist before allocating command pools, images, and other device resources. Requests and capabilities are distinct; the current selection code does not fully enforce that distinction. |
+| 3. Command wrapper and pool | Constructs `CommandBuffer`, which creates its `CommandPool` and the fence used for one-shot work. | The swapchain construction chain uses a one-shot command for its depth image transition; it needs the pool before it needs per-image primary recordings. |
+| 4. Swapchain and render targets | Creates `Swapchain` with a null custom extent pointer, even though the constructor calculated a `customExtent`. `Swapchain` creates the swapchain images/views, then `Msaa`, `DepthBuffer`, `Renderpass`, and `Framebuffer`. | The actual image count, extent, format, render pass, and views are inputs to later allocations and graphics state. See [Render Targets](render-targets-and-pipeline.md). |
+| 5. Descriptor layouts and pipeline | Creates `DescriptorSet`, including its layouts and pool, then creates `Pipeline`, loading the two packaged shader modules and forming a pipeline layout. | The pipeline needs the descriptor layouts and compatible render pass; the individual descriptor sets can be allocated afterward. |
+| 6. Per-image resources | Calls `allocateDescriptorSets()` and then `createCommandBuffers()` using the established image count. | This is where the actual `N` fixes the number of camera/transform sets and primary command buffers, independently of the number of frame slots. |
+| 7. Scene and object | Constructs `Scene` and its managers and synchronization objects, then constructs one `Renderable` and transfers it into the scene under `"cube"`. | The demo's texture, camera/transform buffers, mesh, and secondary command buffers need the graphics context, descriptors, and pool to exist. Recording for a given image is deferred to drawing. |
+| 8. Render thread | `Engine::run` proceeds to `Application::onMainLoop`, which calls `Renderer::renderer` after the constructor returns. | The new thread can traverse the completed scene and context. The caller that creates the renderer performs the initialization work, not this thread. |
+
+Source: [renderer.cpp, per-image allocation and scene creation](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L72-L80).
+
+```cpp
+// create all primary command buffers to frames
+m_descriptorSetsInstance->allocateDescriptorSets();
+m_vulkanCommandBufferInstance->createCommandBuffers(m_vulkanSwapchainInstance.get());
+
+// create new scene
+m_scene = std::make_unique<Scene>(m_vulkanPipelineInstance.get(),
+                                   m_descriptorSetsInstance.get(),
+                                   m_vulkanSwapchainInstance.get(), m_vulkanDeviceInstance.get(),
+                                   m_vulkanCommandBufferInstance.get());
+```
+
+This excerpt illustrates two uses of `.get()`: a temporary argument for inspecting swapchain details and a borrowed dependency stored by `Scene`. Neither transfers ownership. `Scene` is created before the demo object so that `addObject` can take the completed `Renderable` by move. See [the object's construction](scene-and-components.md#the-active-renderable-path).
+
+```mermaid
+sequenceDiagram
+    participant E as Engine
+    participant A as Application
+    participant R as Renderer constructor
+    participant D as Vulkan instance and device wrappers
+    participant C as CommandBuffer and CommandPool
+    participant S as Swapchain
+    participant P as Descriptors and Pipeline
+    participant O as Scene and Renderable
+    E->>A: onInitRenderer
+    A->>R: make_unique Renderer
+    R->>D: create Instance, Surface, PhysicalDevice, Device
+    R->>C: create pool and one-shot fence
+    R->>S: create swapchain and views, MSAA, depth, render pass, framebuffers
+    S->>C: one-shot depth layout transition during setup
+    R->>P: create descriptor layouts and pool, then Pipeline
+    R->>P: allocate per-image descriptor sets
+    R->>C: allocate per-image primary buffers
+    R->>O: create Scene then Renderable and addObject
+    R-->>A: constructed renderer becomes g_renderer
+    E->>A: onMainLoop
+    A->>R: renderer starts native thread
+```
+
+### Instance, device, and queues
+
+[`Instance::createInstance`](../../app/src/main/cpp/src/zenith/graphics/devices/instance.cpp#L113-L156) uses the API version reported by `vkEnumerateInstanceVersion` and requests [`VK_KHR_surface` and `VK_KHR_android_surface`](../../app/src/main/cpp/src/zenith/graphics/devices/instance.h#L35-L43). An instance scopes enumeration and surfaces; it does not create queues. The debug messenger and validation layer are conditional on the `Instance` flag, which is `false` in the current renderer.
+
+1. [`PhysicalDevice::pickPhysicalDevice`](../../app/src/main/cpp/src/zenith/graphics/devices/physical_device.cpp#L18-L39) enumerates physical device handles; its loop assigns the result each time `isSuitableDevice` accepts a candidate. It does not score or prefer a device type.
+2. [`PhysicalDevice::isSuitableDevice`](../../app/src/main/cpp/src/zenith/graphics/devices/physical_device.cpp#L41-L104) scans queue family properties for `VK_QUEUE_GRAPHICS_BIT` and checks presentation support separately for each family against the current surface. It checks required extension names and whether both family indices are populated. It queries features but does not compare them to the requested feature mask, and the scan reuses the index record across candidates.
+3. [`Device::createLogicalDevice`](../../app/src/main/cpp/src/zenith/graphics/devices/device.cpp#L22-L69) deduplicates the two indices and requests one queue of priority `1.0` from each distinct family. It passes the requested features and extension names to `vkCreateDevice`, then retrieves queue `0` from each selected family. If both indices are the same, both roles use the same device queue. If they differ, the swapchain uses concurrent sharing between the two families; see [swapchain selection](render-targets-and-pipeline.md#swapchain-selection).
+
+For example, with graphics family `0` and present family `1`, graphics commands and startup uploads use a pool for family `0`. The present wrapper uses queue `0` **of family `1`**. A family index identifies a set of supported operations; a queue index selects an enabled queue within that family. The different indices do not predict how much work will overlap on the hardware.
+
+### Ownership and dependencies
+
+The graph shows selected edges; the table adds the release conditions. `owns` refers to responsibility for cleanup, whether via `unique_ptr`, a Vulkan destroy/free call, or the actual global ownership. `borrows` and `references` do not transfer that responsibility.
+
+```mermaid
+flowchart LR
+    JNI["JNI globals"]
+    Engine["Engine"]
+    App["Application"]
+    Global["g_renderer"]
+    Renderer["Renderer"]
+    Window["ANativeWindow reference"]
+    Surface["Android Surface"]
+    Device["Device"]
+    Commands["CommandBuffer"]
+    Pool["CommandPool"]
+    Swapchain["Swapchain"]
+    Targets["MSAA, depth, render pass and framebuffers"]
+    Descriptors["DescriptorSet"]
+    Pipeline["Pipeline"]
+    Scene["Scene"]
+    Object["Renderable"]
+    Encoder["CommandEncoder"]
+    JNI -->|"allocates and deletes"| Engine
+    JNI -->|"acquires and stores"| Window
+    Engine -->|"owns"| App
+    App -.->|"borrows"| Window
+    App -->|"assigns and resets"| Global
+    Global -->|"owns"| Renderer
+    Renderer -->|"owns"| Surface
+    Surface -->|"releases acquired reference"| Window
+    Renderer -->|"owns"| Device
+    Renderer -->|"owns"| Commands
+    Commands -->|"owns"| Pool
+    Renderer -->|"owns"| Swapchain
+    Swapchain -->|"owns"| Targets
+    Swapchain -.->|"borrows"| Surface
+    Swapchain -.->|"borrows for one-shot copies and transitions"| Commands
+    Swapchain -.->|"borrows"| Device
+    Renderer -->|"owns"| Descriptors
+    Renderer -->|"owns"| Pipeline
+    Pipeline -.->|"depends on layouts at creation"| Descriptors
+    Renderer -->|"owns"| Scene
+    Scene -.->|"borrows"| Pipeline
+    Scene -.->|"borrows"| Commands
+    Scene -->|"owns"| Object
+    Object -->|"owns"| Encoder
+    Encoder -.->|"allocates secondary buffers from"| Pool
+    Encoder -.->|"binds sets provided by"| Descriptors
+```
+
+| Resource | Owner or release responsibility | Lifetime requirement |
+| --- | --- | --- |
+| `ANativeWindow` reference and `VkSurfaceKHR` | JNI acquires the reference; `Android::Surface` releases it and destroys its Vulkan surface on the normal path. | The reference must be balanced even if construction stops early. Keep the window and Vulkan instance alive while the surface and its presentation dependencies are in use. |
+| Physical and logical device | Renderer owns both wrappers. `PhysicalDevice` records an enumerated handle; `Device` destroys the logical device. Queues are retrieved from it, not separately destroyed. | Device resources and submitted work must be dealt with before the logical device is destroyed. |
+| Swapchain images and views | `VkImage` handles are obtained from the swapchain. `Swapchain` owns the created views and destroys the swapchain, rather than explicitly destroying each swapchain image. | Framebuffers and submissions refer to the views and images. Retiring presentation has a separate completion requirement from idling graphics work. |
+| Render targets | `Swapchain` owns `Msaa`, `DepthBuffer`, `Renderpass`, and `Framebuffer`. Framebuffers refer to those views and to the view of the selected swapchain image. | Attachment and framebuffer identity affects recordings and pipeline compatibility. Shared attachments have additional reuse constraints across images. |
+| Commands | `CommandBuffer` owns the pool and primary commands; `CommandEncoder` takes and frees secondary allocations from that pool. | The pool must outlive the allocations. Referencing primaries must not be submitted with invalid secondaries, and no buffer can be reset or freed while its use is pending. |
+| Descriptors, pipeline, and draw resources | `DescriptorSet` owns the pool and set layouts; `Pipeline` owns its layout, pipeline, and shader wrappers. Scene owns objects; objects own draw resources. | Sets reference buffers, image views, and samplers without owning them. Their resources and recorded bindings must remain valid for execution. See [Descriptors](descriptors-and-shaders.md). |
+| Frame synchronization objects | `Scene` creates and destroys the per-slot semaphores and fences. The one-shot fence is owned by `CommandBuffer`. | Only reuse a synchronization object once the relevant graphics, upload, or presentation contract permits it. Indexing and completion are detailed in [Frame Lifecycle](frame-lifecycle-and-synchronization.md#resource-indexing). |
+
+### Teardown
+
+The normal surface callback deletes `Engine`; its destructor calls `Application::onCleanup`, which resets `g_renderer`. Within the renderer, stop and join happen before the device wait. The stop flag is checked between iterations; it does not interrupt a call already blocked in Vulkan.
+
+Source: [renderer.cpp, `Renderer::~Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L127-L144).
+
+```cpp
+ZenithVK::Graphics::Renderer::~Renderer() {
+    m_running.store(false);
+    if (m_renderThread.joinable()) m_renderThread.join();
+
+    if (m_vulkanDeviceInstance) {
+        if (m_deviceWaitIdle) m_deviceWaitIdle(m_vulkanDeviceInstance->GetDevice());
+    }
+
+    m_scene.reset();
+    m_descriptorSetsInstance.reset();
+    m_vulkanPipelineInstance.reset();
+    m_vulkanCommandBufferInstance.reset();
+    m_vulkanSwapchainInstance.reset();
+    m_vulkanDeviceInstance.reset();
+    m_vulkanPhysicalDeviceInstance.reset();
+    m_vulkanSurfaceInstance.reset();
+    m_vulkanInstance.reset();
+}
+```
+
+[`Scene::~Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L78-L87) clears its live renderables before destroying its frame synchronization objects. Their secondary command buffers are released while the command pool exists. [`Swapchain::~Swapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L53-L64) explicitly resets MSAA, depth, render pass, and framebuffer wrappers in **that order**, then destroys its swapchain image views and the swapchain. This is the source order, not a proposed general destruction order. Finally, destroying the device wrapper and surface wrapper releases the logical device and Android surface resources before the instance is reset.
+
+```mermaid
+sequenceDiagram
+    participant A as Application cleanup
+    participant R as Renderer destructor
+    participant T as Render thread
+    participant D as Logical device
+    participant C as Scene and graphics resources
+    participant S as Swapchain, Surface and Instance
+    A->>R: g_renderer.reset
+    R->>T: m_running false, then join
+    T-->>R: loop exits if the outstanding wait returns
+    R->>D: call vkDeviceWaitIdle if the function and device exist
+    Note over R,D: The return value is unchecked. This is not a presentation fence.
+    R->>C: reset Scene, DescriptorSet, Pipeline, CommandBuffer
+    R->>S: reset Swapchain
+    R->>D: reset Device then PhysicalDevice wrapper
+    R->>S: reset Surface then Instance
+```
+
+## Vulkan Contract
+
+- **Creation preconditions:** an instance and valid function resolution precede surface and device queries; the logical device and its selected queues precede dependent device resources. An enumerated queue family's capabilities and enabled device features must satisfy the selected path.
+- **On successful initialization:** the frame loop should have valid wrappers, framebuffers for each image, compatible pipelines and descriptor resources, a valid graphics queue and presentation route, and a window reference that survives their use. The current code performs the calls in the order above, but an ignored allocation or query result can violate the expected postcondition.
+- **Teardown preconditions:** stop further CPU submission, complete relevant GPU work, and account separately for presentation resources. C++ destruction of a wrapper orders CPU calls; it does not wait for GPU or WSI users unless the corresponding synchronization was established.
+- **Partial construction:** a throwing constructor does not execute the destructor of the object being constructed. Already constructed C++ members are unwound, but a raw handle acquired before the failure needs an owner or explicit cleanup. [`Util::CHECK_VK_RESULT`](../../app/src/main/cpp/src/zenith/graphics/util.h#L114-L119) invokes the supplied cleanup block before throwing on a non-success result. Many call sites pass an empty block; calls that bypass the helper need their own result handling.
+
+The Vulkan references for this boundary are [device creation](https://docs.vulkan.org/refpages/latest/refpages/source/vkCreateDevice.html), [resource destruction](https://docs.vulkan.org/refpages/latest/refpages/source/vkDestroyDevice.html), and the [Vulkan Guide on presentation resource lifetime](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html).
+
+## Inferred Intent
+
+Concrete wrappers and exclusive ownership make the successful path easy to trace: the renderer builds context first, then render targets, then the scene that consumes them. Early pool creation allows depth and uploads to reuse the normal graphics queue without introducing an upload subsystem. The trade-offs are tighter startup coupling and a teardown order that depends on knowing which pointers and handles are borrowed. The global `g_renderer` simplifies a single active viewport but does not give each `Application` its own renderer lifetime.
+
+## Known Issues and Validation
+
+- [Device negotiation and loader support](../TECHNICAL_AUDIT.md#7-device-negotiation-and-loader-support-are-incomplete): ABI and feature compatibility, including unsupported functions and a candidate device that cannot present.
+- [Android lifecycle, memory, and assets](../TECHNICAL_AUDIT.md#5-android-lifecycle-memory-and-assets): refcount imbalance on surface changes, blocking initialization/teardown, and cleanup gaps if raw resources are only partially initialized.
+- [Presentation semaphore reuse](../TECHNICAL_AUDIT.md#3-presentation-semaphore-reuse-relies-on-the-wrong-completion-guarantee): do not infer presentation completion from the renderer's device wait. [Technical debt](../TECHNICAL_AUDIT.md#7-technical-debt-and-architectural-direction) covers additional latent ownership and destructor contracts.
+
+Reading the source establishes the sequence and which return values are handled. Validating it on Android requires observing repeated surface creation/destruction and checking validation messages for resources used or released on failure and shutdown paths.
+
+## Future Considerations
+
+The ownership graph can stay largely intact while making the window reference and partially created handles explicit owners and making replacement of a renderer a defined lifecycle event. The practical test for a change is whether it preserves the normal dependency graph and gives a complete answer for every early exit. A new backend abstraction is not necessary to express those contracts.
