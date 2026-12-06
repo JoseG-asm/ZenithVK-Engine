@@ -18,6 +18,8 @@
 #include "graphics/driver.h"
 #include "graphics/util.h"
 
+#include <exception>
+
 namespace {
     // Return to the render loop periodically so it can observe a stop request.
     constexpr u64 FRAME_WAIT_TIMEOUT_NS = 50'000'000;
@@ -289,11 +291,8 @@ template
 ZenithVK::Graphics::CommandEncoder *
 ZenithVK::Graphics::Scene::GetComponent<ZenithVK::Graphics::CommandEncoder>(EntityID);
 
-void ZenithVK::Graphics::Scene::computeDeltaDeviation() {
-    m_lastTime = std::chrono::high_resolution_clock::now();
-}
-
-VkResult ZenithVK::Graphics::Scene::drawScene() {
+VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
+                                             const std::function<void(Scene&)>& onUpdate) {
     if (!m_waitForFences || !m_resetFences) {
         Util::logVkResult(VK_ERROR_INITIALIZATION_FAILED, "Resolve frame fence entry points", m_currentFrame);
         return VK_ERROR_INITIALIZATION_FAILED;
@@ -308,6 +307,7 @@ VkResult ZenithVK::Graphics::Scene::drawScene() {
         }
         return waitResult;
     }
+    m_submittedImages[m_currentFrame].reset();
 
     const VkSemaphore imageAvailable = m_imageAvailableSemaphores[m_currentFrame];
     u32 imageIndex = 0;
@@ -325,15 +325,30 @@ VkResult ZenithVK::Graphics::Scene::drawScene() {
     Util::logVkResult(acquireResult, "vkAcquireNextImageKHR", m_currentFrame, imageIndex);
 #endif
 
-    // Collect secondary command buffers, recording them on a cache miss.
-    m_secondaryBuffersPerFrame.clear();
-    for (auto& [tag, object] : m_renderablesMap) {
-        object->recordCommands(imageIndex);
-        m_secondaryBuffersPerFrame.emplace_back(object->GetSecondaryCommandBuffer(imageIndex));
+    // The acquire semaphore orders GPU access, not host writes to the image's UBOs.
+    const VkResult imageWaitResult = waitForImageSubmission(imageIndex, running);
+    if (imageWaitResult != VK_SUCCESS) {
+        return abortAcquiredFrame(imageWaitResult, "vkWaitForFences (previous image submission)", imageIndex);
     }
+    try {
+        onUpdate(*this);
+        updateUniforms(imageIndex);
 
-    m_commandBuffers->begin(imageIndex, m_secondaryBuffersPerFrame, m_vulkanSwapchain);
-    m_commandBuffers->end(imageIndex);
+        // Collect secondary command buffers, recording them on a cache miss.
+        m_secondaryBuffersPerFrame.clear();
+        for (auto& [tag, object] : m_renderablesMap) {
+            object->recordCommands(imageIndex);
+            m_secondaryBuffersPerFrame.emplace_back(object->GetSecondaryCommandBuffer(imageIndex));
+        }
+
+        m_commandBuffers->begin(imageIndex, m_secondaryBuffersPerFrame, m_vulkanSwapchain);
+        m_commandBuffers->end(imageIndex);
+    } catch (const std::exception& error) {
+        __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Frame preparation failed: %s", error.what());
+        return abortAcquiredFrame(VK_ERROR_UNKNOWN, "Prepare acquired frame", imageIndex);
+    } catch (...) {
+        return abortAcquiredFrame(VK_ERROR_UNKNOWN, "Prepare acquired frame", imageIndex);
+    }
     const VkCommandBuffer commandBuffer = m_commandBuffers->GetCommandBuffer(imageIndex);
     // Waiting on this image's acquire semaphore orders the prior present wait before the next signal.
     const VkSemaphore renderFinished = m_renderFinishedSemaphores[imageIndex];
@@ -348,6 +363,7 @@ VkResult ZenithVK::Graphics::Scene::drawScene() {
     if (submitResult != VK_SUCCESS) {
         return abortAcquiredFrame(submitResult, "vkQueueSubmit", imageIndex);
     }
+    m_submittedImages[m_currentFrame] = imageIndex;
 
     const VkResult presentResult = m_vulkanSwapchain->queuePresent(renderFinished, imageIndex);
     if (presentResult != VK_SUCCESS && presentResult != VK_SUBOPTIMAL_KHR) {
@@ -358,13 +374,28 @@ VkResult ZenithVK::Graphics::Scene::drawScene() {
     Util::logVkResult(presentResult, "vkQueuePresentKHR", m_currentFrame, imageIndex);
 #endif
 
-    m_swapChainImageIndex = imageIndex;
     m_currentFrame = (m_currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
-
-    m_actualTime = std::chrono::high_resolution_clock::now();
-    m_deltaTime = m_actualTime - m_lastTime;
-    m_lastTime = m_actualTime;
     return presentResult == VK_SUCCESS ? acquireResult : presentResult;
+}
+
+VkResult ZenithVK::Graphics::Scene::waitForImageSubmission(u32 imageIndex, const std::atomic<bool>& running) {
+    for (int slot = 0; slot < MAX_FRAMES_IN_FLIGHT; ++slot) {
+        if (m_submittedImages[slot] != imageIndex) {
+            continue;
+        }
+
+        VkResult result;
+        do {
+            result = m_waitForFences(m_vulkanDevice->GetDevice(), 1, &m_inFlightFences[slot], VK_TRUE,
+                                     FRAME_WAIT_TIMEOUT_NS);
+        } while (result == VK_TIMEOUT && running.load(std::memory_order_relaxed));
+
+        if (result == VK_SUCCESS) {
+            m_submittedImages[slot].reset();
+        }
+        return result;
+    }
+    return VK_SUCCESS;
 }
 
 VkResult ZenithVK::Graphics::Scene::abortAcquiredFrame(VkResult result, const char* operation, u32 imageIndex) {
@@ -387,18 +418,10 @@ ZenithVK::Graphics::Renderable *ZenithVK::Graphics::Scene::GetObject(std::string
     return m_renderablesMap[tag].get();
 }
 
-void ZenithVK::Graphics::Scene::update(float deltaTime, const std::function<void(float deltaTime,
-                                                                                 Scene *)> &onUpdate) {
-    // update scene consume buffers
-    for (auto &[tag, object]: m_renderablesMap) {
-        object->GetCameraBuffer()->updateCameraBuffer(m_deltaTime.count(), m_swapChainImageIndex,
-                                                      {1.0f, 2.0f, 2.0f});
-
-        object->GetTransformBuffer()->updateTransformBuffer(m_deltaTime.count(),
-                                                            m_swapChainImageIndex,
-                                                            object->GetTransform()->getModelMatrix());
+void ZenithVK::Graphics::Scene::updateUniforms(u32 imageIndex) {
+    for (auto& [tag, object] : m_renderablesMap) {
+        object->GetCameraBuffer()->updateCameraBuffer(imageIndex, {1.0f, 2.0f, 2.0f});
+        object->GetTransformBuffer()->updateTransformBuffer(imageIndex, object->GetTransform()->getModelMatrix());
     }
-
-    onUpdate(deltaTime, this);
 }
 

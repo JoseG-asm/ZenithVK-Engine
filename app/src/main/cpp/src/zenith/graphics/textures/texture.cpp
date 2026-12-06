@@ -9,6 +9,11 @@
 #include "graphics/driver.h"
 #include "graphics/util.h"
 
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <utility>
+
 ZenithVK::Graphics::TextureLoader::TextureLoader(Device *device, DescriptorSet* descriptorSet, Sampler2D* sampler, Swapchain* swapchain, const std::string& path) : m_vulkanDevice(device), m_vulkanSwapChain(swapchain), m_textureSampler(sampler), m_textureSetFactory(descriptorSet) {
     m_destroyImage = Driver::GetDriver().GetProcAddr<PFN_vkDestroyImage>("vkDestroyImage");
     m_freeMemory = Driver::GetDriver().GetProcAddr<PFN_vkFreeMemory>("vkFreeMemory");
@@ -16,6 +21,9 @@ ZenithVK::Graphics::TextureLoader::TextureLoader(Device *device, DescriptorSet* 
     m_destroyImageView = Driver::GetDriver().GetProcAddr<PFN_vkDestroyImageView>("vkDestroyImageView");
     m_updateDescriptorSets = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets");
 
+    if (!m_destroyImage || !m_freeMemory || !m_createImageView || !m_destroyImageView || !m_updateDescriptorSets) {
+        Util::CHECK_VK_RESULT(VK_ERROR_INITIALIZATION_FAILED, "Resolve texture image and descriptor functions", []() {});
+    }
 
     // create those buffers
     m_textureStagingBuffer = std::make_unique<Buffer>(m_vulkanDevice);
@@ -24,18 +32,27 @@ ZenithVK::Graphics::TextureLoader::TextureLoader(Device *device, DescriptorSet* 
 }
 
 ZenithVK::Graphics::TextureLoader::~TextureLoader() {
-    m_destroyImageView(m_vulkanDevice->GetDevice(), m_textureImageView, nullptr);
-    m_destroyImage(m_vulkanDevice->GetDevice(), m_textureImage, nullptr);
-    m_freeMemory(m_vulkanDevice->GetDevice(), m_textureImageMemory, nullptr);
+    releaseImage();
+}
+
+void ZenithVK::Graphics::TextureLoader::releaseImage() noexcept {
+    const VkDevice device = m_vulkanDevice->GetDevice();
+    m_destroyImageView(device, std::exchange(m_textureImageView, VK_NULL_HANDLE), nullptr);
+    m_destroyImage(device, std::exchange(m_textureImage, VK_NULL_HANDLE), nullptr);
+    m_freeMemory(device, std::exchange(m_textureImageMemory, VK_NULL_HANDLE), nullptr);
 }
 
 void ZenithVK::Graphics::TextureLoader::load(const std::string &texturePath) {
-    int texWidth, texHeight, texChannels;
-    stbi_uc* pixels = stbi_load(texturePath.c_str(), &texWidth, &texHeight, &texChannels, STBI_rgb_alpha);
-    VkDeviceSize imageSize = texWidth * texHeight * 4;
-
-    if (!pixels) {
+    int texWidth = 0;
+    int texHeight = 0;
+    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels{
+            stbi_load(texturePath.c_str(), &texWidth, &texHeight, nullptr, STBI_rgb_alpha), stbi_image_free};
+    if (!pixels || texWidth <= 0 || texHeight <= 0) {
         throw std::runtime_error("failed to load texture image!");
+    }
+    const VkDeviceSize imageSize = static_cast<VkDeviceSize>(texWidth) * texHeight * STBI_rgb_alpha;
+    if (imageSize > std::numeric_limits<std::size_t>::max()) {
+        throw std::runtime_error("decoded texture exceeds host address space");
     }
 
     m_textureStagingBuffer->allocateBuffer(
@@ -47,7 +64,8 @@ void ZenithVK::Graphics::TextureLoader::load(const std::string &texturePath) {
             true
     );
 
-    memcpy(m_textureStagingBuffer->GetMappedPtr(), pixels, imageSize);
+    std::memcpy(m_textureStagingBuffer->GetMappedPtr(), pixels.get(), static_cast<std::size_t>(imageSize));
+    pixels.reset();
 
     m_vulkanSwapChain->createImage(
             texWidth,
@@ -93,13 +111,18 @@ void ZenithVK::Graphics::TextureLoader::load(const std::string &texturePath) {
     viewInfo.subresourceRange.baseArrayLayer = 0;
     viewInfo.subresourceRange.layerCount = 1;
 
-    Util::CHECK_VK_RESULT(
-            m_createImageView(m_vulkanDevice->GetDevice(), &viewInfo, nullptr, &m_textureImageView),
-            "texture image view", [](){}
-    );
-
-    // bind descriptor texture set
-    m_textureDescriptorSet = m_textureSetFactory->allocateDescriptorSet();
+    try {
+        VkImageView imageView = VK_NULL_HANDLE;
+        const VkResult viewResult = m_createImageView(m_vulkanDevice->GetDevice(), &viewInfo, nullptr, &imageView);
+        if (viewResult != VK_SUCCESS) {
+            Util::CHECK_VK_RESULT(viewResult, "vkCreateImageView (texture)", []() {});
+        }
+        m_textureImageView = imageView;
+        m_textureDescriptorSet = m_textureSetFactory->allocateDescriptorSet();
+    } catch (...) {
+        releaseImage();
+        throw;
+    }
     VkDescriptorImageInfo imageInfo{};
     imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     imageInfo.imageView = m_textureImageView;

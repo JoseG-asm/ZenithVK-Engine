@@ -97,10 +97,10 @@ namespace ZenithVK::Graphics {
         }
 
         void allocateCameraBuffer();
-        void updateCameraBuffer(float deltaTime, u32 currentImage, glm::vec3 cameraPos);
+        void updateCameraBuffer(u32 currentImage, glm::vec3 cameraPos);
 
         void allocateTransformBuffer();
-        void updateTransformBuffer(float deltaTime, u32 currentImage, glm::mat4 model);
+        void updateTransformBuffer(u32 currentImage, const glm::mat4& model);
 
 
     public:
@@ -134,6 +134,7 @@ namespace ZenithVK::Graphics {
 
         // functions
         PFN_vkCmdCopyBuffer m_cmdCopyBuffer = nullptr;
+        PFN_vkCmdPipelineBarrier m_cmdPipelineBarrier = nullptr;
     };
 
 }

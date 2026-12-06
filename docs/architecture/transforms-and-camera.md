@@ -91,7 +91,7 @@ The rotation uses the model's Y axis, even though the camera uses world Z as its
 
 ### Camera view
 
-`Camera` owns the UBO storage; it is not a separate scene controller that computes a changing view. [`Scene::update`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L390-L403) passes camera position `(1, 2, 2)` to `UniformBuffer::updateCameraBuffer`. That function computes:
+`Camera` owns the UBO storage. [`Scene::updateUniforms`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L421-L426) passes camera position `(1, 2, 2)` to `UniformBuffer::updateCameraBuffer`. That function computes:
 
 - eye: `e = (1, 2, 2)`;
 - target: `c = (0, 0, 0)`;
@@ -144,10 +144,10 @@ flowchart TD
 
 [`core/engine.h`](../../app/src/main/cpp/src/zenith/core/engine.h#L39-L43) configures GLM with `GLM_FORCE_RADIANS` and `GLM_FORCE_DEPTH_ZERO_TO_ONE`. Camera projection uses a **vertical** field of view of `45°` converted to radians, aspect `width / height` from the stored swapchain extent, near `0.1`, and far `200`. It then flips the vertical scale with `ubo.proj[1][1] *= -1.0f`. GLM matrix indexing is column then row; `[1][1]` is the Y diagonal entry. With the pipeline's positive-height viewport, the flip maps positive view-space Y toward the top of the framebuffer.
 
-Source: [shader.cpp, `UniformBuffer::updateCameraBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L121-L140).
+Source: [shader.cpp, `UniformBuffer::updateCameraBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L128-L147).
 
 ```cpp
-void ZenithVK::Graphics::UniformBuffer::updateCameraBuffer(float deltaTime, u32 currentImage, glm::vec3 cameraPos) {
+void ZenithVK::Graphics::UniformBuffer::updateCameraBuffer(u32 currentImage, glm::vec3 cameraPos) {
     Camera::UniformBufferObject ubo{};
     auto swapChainExtent = m_vulkanSwapChain->GetSwapchainDetails().extent;
 
@@ -204,19 +204,19 @@ Take the first [quad vertex](../../app/src/main/cpp/src/zenith/core/components/r
 | NDC | `(0.086759, -0.308477, 0.971915)` | Divide clip XYZ by clip W. |
 | Framebuffer | approximately `(869.4, 311.2)` | Apply the positive `1600 × 900` viewport. These are continuous coordinates, not an assertion about which discrete samples are covered. |
 
-This is the result of the stated input matrices, not a claim about the rendered first frame. The current shader data depends on when the UBOs are written and read.
+This is the result for an identity model matrix. In the demo the animation callback can rotate the quad before the first model matrix is written.
 
 ### Per-frame upload and animation
 
-After an accepted present request, [`Scene::update`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L390-L403) computes camera `view`/`proj` and `Transform::getModelMatrix()` for each renderable and writes the corresponding buffers indexed by the acquired image. These ranges are exposed to GLSL through sets 0 and 2. It then invokes `onUpdate`. In [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L114-L144), the callback borrows `"cube"` and uses:
+After acquiring an image and waiting for its tracked graphics submission, `Scene` invokes `onUpdate`. In [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L142-L150), the callback borrows `"cube"` and uses:
 
 $$
 \Delta\theta_y = \operatorname{radians}(45^\circ)\,\Delta t,
 $$
 
-with `deltaTime` in seconds. For a CPU loop delta of `0.016 s`, the increment is `0.72°`, approximately `0.01257 rad`. This `45°/s` angular speed is independent of the camera's `45°` field of view.
+with `deltaTime` measured in seconds by the monotonic clock between callbacks, or from thread entry for the first callback. For a delta of `0.016 s`, the increment is `0.72°`, approximately `0.01257 rad`. This `45°/s` angular speed is independent of the camera's `45°` field of view.
 
-The **source order** is submit/present request, write matrix bytes, then increment the stored rotation. Consequently, matrix data calculated by a call to `update` represent the transform before that call's callback. Whether a given GPU draw observes a particular matrix is not guaranteed by this order. `deltaTime` is not used inside the camera/model buffer copy methods to animate the matrices; it is used by the rotation callback.
+[`Scene::updateUniforms`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L421-L426) then computes `view`, `proj`, and `Transform::getModelMatrix()` for each renderable and writes the buffers for the acquired image. Sets 0 and 2 refer to these ranges. The animation advances before the matrix calculation, and the coherent writes finish before the submission that consumes them, including the first draw for each image.
 
 ```mermaid
 flowchart LR
@@ -227,10 +227,10 @@ flowchart LR
     CameraUBO["Camera UBO for i, set 0 binding 0"]
     ModelUBO["Transform UBO for i, set 2 binding 0"]
     VS["Vertex shader computes P times V times M times position"]
-    Callback["onUpdate increments Y after the copies"]
+    Callback["onUpdate increments Y before matrix calculation"]
     Eye --> CameraMath --> CameraUBO --> VS
     Pose --> ModelMath --> ModelUBO --> VS
-    Callback -->|"changes stored transform for later matrix calculation"| Pose
+    Callback -->|"updates the pose for this draw"| Pose
 ```
 
 The graph shows data dependencies, not device execution order. See [Descriptor Allocation](descriptors-and-shaders.md#writing-descriptors) for binding identity and [Frame Lifecycle](frame-lifecycle-and-synchronization.md#one-frame-through-the-source) for the CPU/GPU timeline.
@@ -252,10 +252,10 @@ The split between model and camera matrices matches the separate descriptor sets
 
 ## Known Issues and Validation
 
-- [Audit finding 2](../TECHNICAL_AUDIT.md#2-ubo-writes-occur-after-the-submission-that-reads-them) addresses the late UBO writes, first-use initialization, and the ordering of the rotation callback relative to the matrix copy.
+- The source correction for [audit finding 2](../TECHNICAL_AUDIT.md#2-ubo-writes-occur-after-the-submission-that-reads-them) can be checked by stopping at `Scene::updateUniforms` on the first use of each image and inspecting the matrices before submit.
 - [Audit finding 8](../TECHNICAL_AUDIT.md#8-surface-setup-assumes-dimensions-and-transforms-that-may-not-apply) applies to aspect and viewport when the effective extent does not match stored metadata. [Finding 11](../TECHNICAL_AUDIT.md#11-ubos-are-per-object-but-camera-and-transform-sets-are-global-per-image) explains why uploading distinct model matrices does not by itself bind each object to its own range.
 - The worked example is a numerical check of the formulas on stated inputs. Device validation would need to inspect the packaged shader interface, verify the data available before draw, and compare actual geometry, orientation, and aspect with a known test extent.
 
 ## Future Considerations
 
-Camera data could be shared across objects and recomputed only when its inputs change, while model changes remain per object. Establishing a clear update boundary before the consuming submit is independent of the choice of camera data model. Neither change requires rewriting the GLSL transform order or abandoning the existing GLM conventions.
+Camera data could be shared across objects and recomputed only when its inputs change, while model changes remain per object. Both kinds of data would continue to use the same pre-submit publication boundary and GLSL transform order.

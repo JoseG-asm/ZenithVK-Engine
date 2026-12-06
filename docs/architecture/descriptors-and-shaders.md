@@ -8,7 +8,7 @@ A descriptor tells a shader which resource a binding refers to. It is not the re
 
 ### The shader interface
 
-The table follows the checked-in GLSL, the descriptor layout creation in [`DescriptorSet`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L35-L99), and the binding order in [`CommandEncoder::recordCommands`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L101-L122).
+The table follows the checked-in GLSL, the descriptor layout creation in [`DescriptorSet`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L20-L80), and the binding order in [`CommandEncoder::recordCommands`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L101-L122).
 
 | Set / binding | Descriptor type and stage | CPU producer | Instance selected at draw | GLSL consumer |
 | --- | --- | --- | --- | --- |
@@ -53,7 +53,7 @@ sequenceDiagram
     participant E as CommandEncoder
     R->>D: create camera, texture and transform layouts and the pool
     R->>P: create pipeline layout with sets 0, 1 and 2
-    R->>D: allocate camera and model arrays for N images
+    R->>D: allocate 2N camera and model sets in one checked batch
     R->>O: start constructing Renderable
     O->>D: allocate texture set
     O->>O: TextureLoader writes the image view and sampler
@@ -69,36 +69,39 @@ sequenceDiagram
 
 ### Pool capacity
 
-[`DescriptorSet::createDescriptorPool`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L102-L128) sets two independent limits. `maxSets` limits how many **set instances** the pool is sized for. The `VkDescriptorPoolSize` entries specify capacity by **descriptor type**: the two `UNIFORM_BUFFER` entries add up to `N + 50`, and `COMBINED_IMAGE_SAMPLER` is sized for `50`. They are type capacities, not private allocations reserved for a particular camera or object.
+[`DescriptorSet::createDescriptorPool`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L82-L106) sizes both independent Vulkan limits from the actual swapchain count `N`. The renderer reserves `2N` uniform descriptors for its camera and model arrays, plus 50 combined image/sampler descriptors. Each set in these layouts contains one descriptor, so `maxSets = 2N + 50`. For `N = 3`, the demo uses six uniform sets and one texture set from a pool sized for 56 sets.
 
-Source: [descriptorset.cpp, set limit](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L119-L126).
+Source: [descriptorset.cpp, type and set capacities](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L88-L98).
 
 ```cpp
+// One camera and one transform set per image, plus the texture set budget.
+const u32 uniformSetCount = 2 * m_imageCount;
+const std::array<VkDescriptorPoolSize, 2> poolSizes{{
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, uniformSetCount},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, TEXTURE_SET_CAPACITY}
+}};
 VkDescriptorPoolCreateInfo poolInfo{};
 poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
 poolInfo.poolSizeCount = static_cast<u32>(poolSizes.size());
 poolInfo.pPoolSizes = poolSizes.data();
-poolInfo.maxSets = static_cast<u32>(imageCount);
-
-m_createDescriptorPool(m_vulkanDevice->GetDevice(), &poolInfo, nullptr,
-                       &m_vulkanDescriptorPool);
+poolInfo.maxSets = uniformSetCount + TEXTURE_SET_CAPACITY;
 ```
 
-[`allocateDescriptorSets`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L145-L173) makes an allocation for `N` camera sets and a second for `N` transform sets. Each [`allocateDescriptorSet`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L130-L143) call adds one texture set. For example, with `N = 3` and the demo's one texture, the code requests **seven sets** (`3 + 3 + 1`) from a pool sized for **three**. The UBO count alone is within its type capacity in this example; it does not make `maxSets` sufficient. The allocation and creation results are not checked here. See [audit finding 1](../TECHNICAL_AUDIT.md#1-descriptor-pool-capacity-is-below-the-minimum-scene-requirement).
+[`allocateDescriptorSets`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L125-L152) allocates both uniform arrays in one batch and publishes their handles after success. A repeat call keeps the existing arrays. Each [`allocateDescriptorSet`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L108-L123) call checks the allocation for one texture set before returning it. Layout and pool creation failures also stop initialization and destroy previously created descriptor resources.
 
-Pool flags are left zero, and the renderer has no per-set free path. [`DescriptorSet::~DescriptorSet`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L28-L33) destroys the pool and then the layouts. `TextureLoader` owns graphics resources but does not independently recycle its set on destruction. Adding and removing runtime textures would therefore affect pool usage even if the texture's image memory is released.
+Pool flags are left zero, and the renderer has no per-set free path. [`DescriptorSet::~DescriptorSet`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L49-L59) destroys the pool and then the layouts. `TextureLoader` owns graphics resources but does not independently recycle its set on destruction. Adding and removing runtime textures would therefore affect pool usage even if the texture's image memory is released.
 
 ### Writing descriptors
 
 1. [`Transform::Transform`](../../app/src/main/cpp/src/zenith/core/components/transform.cpp#L8-L14) and [`Camera::Camera`](../../app/src/main/cpp/src/zenith/core/components/camera.cpp#L9-L15) allocate UBO storage for every swapchain image. Each calls its corresponding `bind...Sets` function. The allocation of a set instance and the allocation of a `VkBuffer` are independent.
-2. For each `i`, [`bindCameraSets` and `bindTransformSets`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L175-L230) make a `VkDescriptorBufferInfo` pointing to the appropriate `Buffer` with offset 0 and a range of `sizeof` the struct. A `VkWriteDescriptorSet` writes that range into binding 0 of the existing set for `i`.
-3. [`TextureLoader::load`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L96-L123) allocates its texture set after creating the image view. Its `VkDescriptorImageInfo` carries the view, sampler, and `SHADER_READ_ONLY_OPTIMAL` layout. This records the layout expected when the image is sampled; the [upload path](memory-and-uploads.md#texture-upload) performs the actual layout transition.
-4. Later, `UniformBuffer::update...Buffer` copies bytes to the mapped allocation without writing the set again. This is why matrix changes can be compatible with cached command buffers. It does not establish synchronization for the write; see [the actual frame ordering](frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
+2. For each `i`, [`bindCameraSets` and `bindTransformSets`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L155-L207) write a `VkDescriptorBufferInfo` for the appropriate `Buffer` with offset 0 and a range of `sizeof` the backing struct.
+3. [`TextureLoader::load`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L103-L147) allocates its texture set after creating the image view. If either operation fails, it releases the texture handles already created. The write records the layout expected when sampled; the [upload path](memory-and-uploads.md#texture-upload) performs the actual layout transition.
+4. `Scene` waits for pending graphics use of image `i` and calls the update methods for its mapped UBOs before submission. No descriptor rewrite or command re-recording is required merely to change the matrix bytes. See [frame ordering](frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
 
-Source: [descriptorset.cpp, camera buffer range and set write](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L181-L192).
+Source: [descriptorset.cpp, camera buffer range and set write](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L159-L170).
 
 ```cpp
-for (u32 i = 0; i < imageCount; ++i) {
+for (u32 i = 0; i < m_imageCount; ++i) {
     cameraBufferInfos[i].buffer = cameraUbo->GetUboCameraBuffer(i)->GetBuffer();
     cameraBufferInfos[i].offset = 0;
     cameraBufferInfos[i].range = sizeof(Camera::UniformBufferObject);
@@ -160,7 +163,7 @@ On the valid path, set 1 connects that `sampler2D` to the uploaded `R8G8B8A8_SRG
 
 ### Shader modules and packaged assets
 
-[`compile.bat`](../../app/src/main/assets/shaders/compile.bat) is the manual Windows shader compilation path. The build packages the existing `.spv` files; it does not regenerate them from GLSL. `ZenithApplication` copies the packaged files to `filesDir`, and [`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L65-L72) passes the two absolute paths under `/data/data/com.mcdev.zenithengine/files/` to `Pipeline`.
+[`compile.bat`](../../app/src/main/assets/shaders/compile.bat) is the manual Windows shader compilation path. The build packages the existing `.spv` files; it does not regenerate them from GLSL. `ZenithApplication` copies the packaged files to `filesDir`, and [`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L99-L103) passes the two absolute paths under `/data/data/com.mcdev.zenithengine/files/` to `Pipeline`.
 
 [`Shader::Shader`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L13-L35) reads binary bytes through `AssetsManager`. `createShaderModule` sets `codeSize` from the byte count and supplies `pCode` by reinterpreting the storage as `const uint32_t*`, then calls `vkCreateShaderModule`. `Pipeline` uses each module with entry point `"main"` and retains the shader wrappers until teardown.
 
@@ -193,7 +196,9 @@ Separate bindings for camera, texture, and model make the interface recognizable
 
 ## Known Issues and Validation
 
-[Pool arithmetic](../TECHNICAL_AUDIT.md#1-descriptor-pool-capacity-is-below-the-minimum-scene-requirement) and [descriptor aliasing](../TECHNICAL_AUDIT.md#11-ubos-are-per-object-but-camera-and-transform-sets-are-global-per-image) are static findings. Confirm actual allocation results and binds with Vulkan validation on the target; the exact point of failure can vary between drivers. The audit's [asset and SPIR-V findings](../TECHNICAL_AUDIT.md#5-android-lifecycle-memory-and-assets) cover file and module input checks. To verify packaged shader correspondence, inspect the SPIR-V included in the APK and compare its reflected entry points, locations, sets, bindings, and layouts against GLSL and C++.
+[Pool arithmetic](../TECHNICAL_AUDIT.md#1-descriptor-pool-capacity-is-below-the-minimum-scene-requirement) is corrected for the current scene. Verify that the first textured frame reaches draw with validation enabled. In separate Debug fault-injection runs, skip `vkAllocateDescriptorSets` and return a failure for the uniform batch and for the texture set. JNI should log the startup error, and the failed path should issue no writes using the failed handles and start no frame thread. In the texture case, confirm that the view, image, and memory are released.
+
+[Descriptor aliasing](../TECHNICAL_AUDIT.md#11-ubos-are-per-object-but-camera-and-transform-sets-are-global-per-image) remains open for multiple objects. To verify packaged shader correspondence, inspect the SPIR-V included in the APK and compare its reflected entry points, locations, sets, bindings, and layouts against GLSL and C++.
 
 ## Future Considerations
 

@@ -2,6 +2,8 @@
 
 #include "core/engine.h"
 
+#include <atomic>
+
 // forward declarations
 namespace ZenithVK::Android {
     class Surface;
@@ -46,9 +48,6 @@ namespace ZenithVK::Graphics {
         /* functions helpers */
         PFN_vkDeviceWaitIdle m_deviceWaitIdle = nullptr;
 
-        /* current frame info */
-        float m_fps;
-        float m_totalFrameTime;
     };
 }
 

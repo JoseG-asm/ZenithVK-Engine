@@ -28,7 +28,7 @@
 
 - `MainActivity` opens `ZenithBackendActivity`, whose `SurfaceView` callbacks call JNI in `app/src/main/cpp/native-lib.cpp`. Under `app/src/main/cpp/src/zenith`, `core/engine.cpp` and `core/application.cpp` bring up `graphics/renderer.cpp`, which runs `core/components/scene.cpp` on a native render thread.
 - Add new native translation units to `ZENITH_SOURCES` in `app/src/main/cpp/CMakeLists.txt`; the source list is explicit.
-- For a manual render smoke test, launch the app from Android Studio on a Vulkan-capable `arm64-v8a` target and tap **Zenith backend**. Use API 30+ for the activity's `WindowInsets.Type` call; `graphics/driver.h` loads `system/lib64/libvulkan.so` regardless of the ABI filters.
+- For a manual render smoke test, launch the app from Android Studio on a Vulkan-capable `arm64-v8a` target and tap **Zenith backend**. The activity uses `WindowInsetsCompat` across the declared API range. `graphics/driver.h` loads `system/lib64/libvulkan.so` regardless of the ABI filters.
 
 ## Render assets
 

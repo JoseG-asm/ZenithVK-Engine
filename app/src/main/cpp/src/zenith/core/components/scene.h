@@ -4,6 +4,9 @@
 
 #include "graphics/pipelines/shader.h"
 
+#include <atomic>
+#include <functional>
+#include <optional>
 #include <vector>
 
 // forward declarations
@@ -38,15 +41,11 @@ namespace ZenithVK::Graphics {
         Scene(Scene&&) = delete;
         Scene& operator=(Scene&&) = delete;
 
-        void computeDeltaDeviation();
-
-        [[nodiscard]] VkResult drawScene();
+        [[nodiscard]] VkResult drawScene(const std::atomic<bool>& running, const std::function<void(Scene&)>& onUpdate);
 
         void addObject(std::pair<std::string, std::unique_ptr<Renderable>> renderable);
 
         Renderable* GetObject(std::string tag);
-
-        void update(float deltaTime, const std::function<void(float deltaTime, Scene*)>& onUpdate);
 
         EntityID newEntity();
 
@@ -57,11 +56,9 @@ namespace ZenithVK::Graphics {
         template<class T>
         T* GetComponent(EntityID entityId);
 
-        float GetDeltaDeviation() {
-            return m_deltaTime.count();
-        }
-
     private:
+        VkResult waitForImageSubmission(u32 imageIndex, const std::atomic<bool>& running);
+        void updateUniforms(u32 imageIndex);
         VkResult abortAcquiredFrame(VkResult result, const char* operation, u32 imageIndex);
         void destroyFrameSynchronization() noexcept;
 
@@ -76,21 +73,13 @@ namespace ZenithVK::Graphics {
         std::unordered_map<std::string, std::unique_ptr<Renderable>> m_renderablesMap;
         std::vector<VkCommandBuffer> m_secondaryBuffersPerFrame;
 
-        // misc
-        /* calc delta time */
-        std::chrono::high_resolution_clock::time_point m_lastTime;
-        std::chrono::high_resolution_clock::time_point m_actualTime;
-        std::chrono::duration<float> m_deltaTime;
-
-        // swapchain current image index
-        u32 m_swapChainImageIndex = 0;
-
         // synchronization
         static const int MAX_FRAMES_IN_FLIGHT = 2; // double buffer
 
         std::vector<VkSemaphore> m_renderFinishedSemaphores; // One per swapchain image.
         VkSemaphore m_imageAvailableSemaphores[MAX_FRAMES_IN_FLIGHT]{};
         VkFence m_inFlightFences[MAX_FRAMES_IN_FLIGHT]{};
+        std::optional<u32> m_submittedImages[MAX_FRAMES_IN_FLIGHT]{};
 
         // current frame in process
         size_t m_currentFrame = 0;

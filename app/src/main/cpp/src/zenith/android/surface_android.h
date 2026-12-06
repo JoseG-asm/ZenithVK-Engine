@@ -22,16 +22,19 @@ namespace ZenithVK::Android {
         Surface(VkInstance instance, ANativeWindow* window);
         ~Surface();
 
+        Surface(const Surface&) = delete;
+        Surface& operator=(const Surface&) = delete;
+        Surface(Surface&&) = delete;
+        Surface& operator=(Surface&&) = delete;
+
         VkSurfaceKHR& GetSurface() {
             return m_androidSurface;
         }
     private:
-        void createAndroidSurface();
+        void createAndroidSurface(ANativeWindow* window);
 
-        VkSurfaceKHR m_androidSurface{};
-        ANativeWindow* m_androidNativeWindow;
-
-        /* context */
         VkInstance m_vulkanInstance;
+        VkSurfaceKHR m_androidSurface = VK_NULL_HANDLE;
+        PFN_vkDestroySurfaceKHR m_destroySurface = nullptr;
     };
 }

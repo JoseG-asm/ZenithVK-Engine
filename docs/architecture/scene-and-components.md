@@ -8,13 +8,13 @@
 
 ### What Scene owns
 
-[`Scene::Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L28-L109) borrows `Pipeline`, `DescriptorSet`, `Swapchain`, `Device`, and `CommandBuffer` from the renderer. It owns:
+[`Scene::Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L30-L111) borrows `Pipeline`, `DescriptorSet`, `Swapchain`, `Device`, and `CommandBuffer` from the renderer. It owns:
 
 - `m_renderablesMap`, an `unordered_map` from string tag to `unique_ptr<Renderable>`, and a scratch list of secondary command buffer handles for the current image.
 - An `Entity` ID generator, the list of entity IDs, and six `ComponentManager<T>` instances for `Transform`, `Sampler2D`, `TextureLoader`, `MeshManager`, `Camera`, and `CommandEncoder`. The managers are constructed even though the demo does not add entities.
-- One acquire semaphore and initially signaled fence per graphics slot, one render-finished semaphore per actual swapchain image, the frame and image indices, and host-side delta time. [Frame Lifecycle](frame-lifecycle-and-synchronization.md#resource-indexing) documents how those handles are used.
+- One acquire semaphore and initially signaled fence per graphics slot, one render-finished semaphore per actual swapchain image, the current slot index, and the last outstanding image association per slot. [Frame Lifecycle](frame-lifecycle-and-synchronization.md#resource-indexing) documents how those handles are used.
 
-[`Scene::~Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L111-L131) clears the active renderables and destroys the synchronization objects; its owned members are then destroyed. If creation fails partway, the same cleanup releases the handles already created before the render thread could use them. Normal destruction relies on the renderer's [shutdown ordering](engine-lifecycle-and-ownership.md#teardown); the device, pool, and other borrowed contexts must still exist during these destructors.
+[`Scene::~Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L113-L133) clears the active renderables and destroys the synchronization objects; its owned members are then destroyed. If creation fails partway, the same cleanup releases the handles already created before the render thread could use them. Normal destruction relies on the renderer's [shutdown ordering](engine-lifecycle-and-ownership.md#teardown); the device, pool, and other borrowed contexts must still exist during these destructors.
 
 ```mermaid
 classDiagram
@@ -25,7 +25,7 @@ classDiagram
         addComponent()
         GetComponent()
         drawScene()
-        update()
+        -updateUniforms()
     }
     class Renderable {
         recordCommands()
@@ -63,7 +63,7 @@ classDiagram
 
 ### The active Renderable path
 
-Near the end of [`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L78-L107), after creating `Scene`, the renderer constructs one `Renderable` with the path for `statue.jpg` and passes it to `addObject` under the tag `"cube"`. Its name is not a primitive type: [the vertex data](../../app/src/main/cpp/src/zenith/core/components/renderable.cpp#L19-L25) contain four positions at `z = 0`, with `x` and `y` each at `±0.5`. The renderer draws a textured quad as a triangle strip.
+Near the end of [`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L125-L134), after creating `Scene`, the renderer constructs one `Renderable` with the path for `statue.jpg` and passes it to `addObject` under the tag `"cube"`. Its name is not a primitive type: [the vertex data](../../app/src/main/cpp/src/zenith/core/components/renderable.cpp#L19-L25) contain four positions at `z = 0`, with `x` and `y` each at `±0.5`. The renderer draws a textured quad as a triangle strip.
 
 Walk through [`Renderable::Renderable`](../../app/src/main/cpp/src/zenith/core/components/renderable.cpp#L27-L75):
 
@@ -71,7 +71,7 @@ Walk through [`Renderable::Renderable`](../../app/src/main/cpp/src/zenith/core/c
 2. Own a `Sampler2D`, then construct `TextureLoader` with a borrow of that sampler. The loader uploads `statue.jpg` and writes a texture descriptor set. That image and sampler must remain valid for the draw using that set.
 3. Own a `Transform`, which creates its per-image model UBOs and writes the shared transform sets. Cache a raw pointer to that `UniformBuffer` for the `Scene` update path.
 4. Own a `MeshManager` using the hard-coded vertices. It copies them to its CPU vector and creates and uploads a device vertex buffer. `VertexBuffer` borrows that CPU vector from `MeshManager`. See [vertex upload](memory-and-uploads.md#vertex-upload).
-5. Own a `Camera`, which creates camera UBOs and writes the shared camera sets, and cache its UBO pointer. The camera component allocates and binds the data; its fixed position is supplied later by `Scene::update`.
+5. Own a `Camera`, which creates camera UBOs and writes the shared camera sets, and cache its UBO pointer. The camera component allocates and binds the data; its fixed position is supplied later by `Scene::updateUniforms`.
 6. Own a `CommandEncoder` that borrows the mesh and texture and the renderer's contexts. It allocates secondaries for the swapchain images, but records an image's draw when the scene first uses that image.
 
 | Part | Responsibility in the active draw | Important interaction |
@@ -82,7 +82,7 @@ Walk through [`Renderable::Renderable`](../../app/src/main/cpp/src/zenith/core/c
 | `Sampler2D` and `TextureLoader` | Define sampling, upload decoded texels, and supply the texture set. | The loader owns the image and view but borrows the sampler; the pool supplies the texture set. |
 | `CommandEncoder` | Record and cache the per-image draw. | Borrows mesh, texture, pipeline, descriptor manager and allocator context. Its secondaries become references in the primary. |
 
-Source: [scene.cpp, moving the renderable into the tag map](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L380-L388).
+Source: [scene.cpp, moving the renderable into the tag map](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L411-L419).
 
 ```cpp
 void ZenithVK::Graphics::Scene::addObject(
@@ -118,7 +118,7 @@ sequenceDiagram
 
 ### Scene participation in the frame
 
-[`Scene::drawScene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L296-L368) traverses **only `m_renderablesMap`** to record or retrieve the secondaries after acquiring a valid image. It passes that list to the primary and submits it after a successful fence reset, using the acquired image's render-finished semaphore for the signal consumed by present. After an accepted present request, [`Scene::update`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L390-L403) also traverses only that map, writing each object's camera and transform UBOs for the same image, then invokes the renderer's callback. The callback borrows `"cube"` through `GetObject` and increments its rotation. [Frame Lifecycle](frame-lifecycle-and-synchronization.md#one-frame-through-the-source) records the post-submit ordering and its synchronization caveat.
+After acquiring image `i` and waiting for any tracked prior reader, [`Scene::drawScene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L294-L379) invokes the renderer's callback, which borrows `"cube"` and advances its rotation. [`Scene::updateUniforms`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L421-L426) traverses `m_renderablesMap` and writes the camera and transform UBOs for `i`. The recording traversal uses that same map to collect secondaries. The scene submits the primary after a successful fence reset and presents using `renderFinished[i]`. See [Frame Lifecycle](frame-lifecycle-and-synchronization.md#one-frame-through-the-source) for why the uniform write and present semaphore each use a separate completion guarantee.
 
 During normal startup the scene and resources are assembled before launching the thread. The loop owns the normal frame mutations. The source does not define a concurrent UI editing protocol or an object-removal path that protects the recordings already submitted.
 
@@ -126,7 +126,7 @@ During normal startup the scene and resources are assembled before launching the
 
 [`Entity::createEntity`](../../app/src/main/cpp/src/zenith/core/components/entity.cpp#L3-L5) returns `next++`; it is an ID generator, not a base class representing an object hierarchy. `Scene::newEntity()` appends the ID to `m_entities`. `ComponentManager<T>` is a typed `unordered_map<EntityID, unique_ptr<T>>`: `add` transfers ownership or replaces the prior entry, `remove` erases and destroys, `has` checks membership, and `Get` returns a borrowed pointer or null for a missing match. A borrow cannot remain valid after its owner has replaced or erased the component. There is no generation or coordinated entity-removal mechanism in `Scene`.
 
-Source: [scene.cpp, `newEntity`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L134-L140).
+Source: [scene.cpp, `newEntity`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L136-L142).
 
 ```cpp
 EntityID ZenithVK::Graphics::Scene::newEntity() {
@@ -162,7 +162,7 @@ T* Get(EntityID e) {
 }
 ```
 
-[`Scene::addComponent<T>` and `GetComponent<T>`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L142-L234) dispatch to those managers through `if constexpr` branches. The supported types are explicit; the definitions are in `scene.cpp` and the [explicit instantiations](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L236-L290) define the compiled API surface. This is a small typed storage mechanism, not automatic discovery of arbitrary components or systems.
+[`Scene::addComponent<T>` and `GetComponent<T>`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L144-L236) dispatch to those managers through `if constexpr` branches. The supported types are explicit; the definitions are in `scene.cpp` and the [explicit instantiations](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L238-L292) define the compiled API surface. This is a small typed storage mechanism, not automatic discovery of arbitrary components or systems.
 
 | Branch of `addComponent<T>` | What the code actually does |
 | --- | --- |
@@ -172,16 +172,16 @@ T* Get(EntityID e) {
 | `MeshManager` | Constructs from a local demo vertex vector rather than using incoming mesh data. This is independent of the `Renderable` vector. |
 | `CommandEncoder` | Reads `m_entities[0]` to look up a camera, looks up transform and mesh, and finds or creates a dummy texture and sampler. The camera and transform lookup results are not used to supply per-entity bindings. The mesh and texture pointers and the shared graphics contexts are passed into the encoder; a missing mesh is not rejected before recording would dereference it. |
 
-The commented-out block in [`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L88-L107) shows a possible entity construction sequence with camera, transform, sampler, texture, mesh, and encoder. It is not executed by the demo. Creating an encoder in the typed storage alone would not append its secondary to the active frame list.
+The commented-out block in [`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L115-L123) shows a possible entity construction sequence with camera, transform, sampler, texture, mesh, and encoder. It is not executed by the demo. Creating an encoder in the typed storage alone would not append its secondary to the active frame list.
 
 ```mermaid
 flowchart TB
     subgraph Active["Active Renderable path"]
         CreateObject["Renderer constructs cube Renderable"]
         TagMap["Scene takes ownership in m_renderablesMap"]
-        Traversal["drawScene and update traverse tag map"]
-        DrawList["Collect secondary buffers for image i"]
-        CreateObject --> TagMap --> Traversal --> DrawList
+        UBOs["updateUniforms traverses the tag map and writes matrices for i"]
+        DrawList["drawScene collects secondaries from the same map"]
+        CreateObject --> TagMap --> UBOs --> DrawList
     end
     subgraph Experimental["Experimental Entity path"]
         ID["newEntity appends a generated ID"]

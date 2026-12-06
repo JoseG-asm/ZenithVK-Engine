@@ -10,7 +10,7 @@ Android owns the application and `SurfaceView` lifecycle. The native engine uses
 
 [`ZenithApplication`](../../app/src/main/java/com/mcdev/zenithengine/ZenithApplication.kt#L9-L40) loads `libzenithengine.so` through `System.loadLibrary("zenithengine")`. Its `onCreate` copies the packaged vertex and fragment SPIR-V files and `statue.jpg`, `grass.jpg`, and `dummy.jpg` to `filesDir`, flattening each asset path to its basename. This is file preparation, not Vulkan initialization. Follow [descriptor and shader loading](descriptors-and-shaders.md#shader-modules-and-packaged-assets) for the connection between those files and the native pipeline.
 
-[`MainActivity::onCreate`](../../app/src/main/java/com/mcdev/zenithengine/ui/main/MainActivity.kt#L15-L26) opens `ZenithBackendActivity` from the launcher button. The [Android manifest](../../app/src/main/AndroidManifest.xml#L5-L31) registers the backend as a non-exported landscape Activity. In [`ZenithBackendActivity::onCreate`](../../app/src/main/java/com/mcdev/zenithengine/ui/activities/ZenithBackendActivity.kt#L33-L86), the backend sets up its window and binding, creates the `SurfaceView`, installs a `SurfaceHolder.Callback2`, and inserts the view into `vulkanContainer`. The toolbar is Android UI; the native renderer draws to the surface, not the toolbar.
+[`MainActivity::onCreate`](../../app/src/main/java/com/mcdev/zenithengine/ui/main/MainActivity.kt#L15-L26) opens `ZenithBackendActivity` from the launcher button. The [Android manifest](../../app/src/main/AndroidManifest.xml#L5-L31) registers the backend as a non-exported landscape Activity. In [`ZenithBackendActivity::onCreate`](../../app/src/main/java/com/mcdev/zenithengine/ui/activities/ZenithBackendActivity.kt#L31-L78), the backend uses the AndroidX insets types for the existing system bar behavior across the declared Android API range, then installs its `SurfaceHolder.Callback2`. The toolbar is Android UI; the native renderer draws to the surface.
 
 ```mermaid
 flowchart LR
@@ -34,16 +34,13 @@ flowchart LR
 
 ### Surface callbacks
 
-`surfaceCreated` and `surfaceChanged` call JNI inside `lifecycleScope.launch`. There is no explicit dispatcher switch: the Activity's lifecycle scope runs on the main dispatcher. The native initialization therefore runs on the Android main thread on this path, despite the `// in new thread` comment. `surfaceDestroyed` calls JNI directly.
+All three `SurfaceHolder` callbacks call JNI synchronously on the Android main thread. This keeps acquisition, replacement, and release in callback order and gives the JNI-owned state a single writer. Initialization and teardown still run on that thread.
 
-Source: [ZenithBackendActivity surface creation and destruction](../../app/src/main/java/com/mcdev/zenithengine/ui/activities/ZenithBackendActivity.kt#L65-L74).
+Source: [ZenithBackendActivity surface creation and destruction](../../app/src/main/java/com/mcdev/zenithengine/ui/activities/ZenithBackendActivity.kt#L59-L65).
 
 ```kotlin
 override fun surfaceCreated(holder: SurfaceHolder) {
-    lifecycleScope.launch {
-        // in new thread
-        onSurfaceCreated(holder.surface)
-    }
+    onSurfaceCreated(holder.surface)
 }
 
 override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -51,22 +48,34 @@ override fun surfaceDestroyed(holder: SurfaceHolder) {
 }
 ```
 
-The Activity declares the native methods itself. The `Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_...` exports in [`native-lib.cpp`](../../app/src/main/cpp/native-lib.cpp#L10-L37) implement the surface callbacks, and [the JNI exports in `renderer.cpp`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L166-L178) implement the metrics. This is the name-based JNI boundary: renaming or moving the Kotlin class changes the class name encoded in those C++ symbols.
+The Activity declares the native methods itself. The `Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_...` exports in [`native-lib.cpp`](../../app/src/main/cpp/native-lib.cpp#L31-L89) implement the surface callbacks, and [the JNI exports in `renderer.cpp`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L193-L206) implement the metrics. This is the name-based JNI boundary: renaming or moving the Kotlin class changes the class name encoded in those C++ symbols.
 
 Walk through the native callbacks on the successful single-surface path:
 
-1. **`onSurfaceCreated`: acquire the window reference.** `ANativeWindow_fromSurface(env, sfc)` returns a native window reference from the Java surface. The JNI code stores it in `g_windowInstance`; it has not created a `VkSurfaceKHR` yet.
-2. **`onSurfaceChanged`: create and run the engine.** The function builds a `std::pair` from `width` and `height` but does not use it; `format` and the incoming surface are not used to reconfigure a renderer. When `g_windowInstance` is non-null it executes `new Engine(g_windowInstance)` and calls `run`. `Engine` forwards the pointer into `Application`, and the renderer constructs `ZenithVK::Android::Surface` from it. Only after constructing the Vulkan context, scene, and demo resources does `Renderer::renderer()` start a `std::thread`. See [the exact construction order](engine-lifecycle-and-ownership.md#initialization).
-3. **`onSurfaceDestroyed`: delete the engine.** `Engine::~Engine` calls `Application::onCleanup`, which resets the global renderer. The renderer stops and joins its loop before disposing of the Vulkan context. [`Android::Surface::~Surface`](../../app/src/main/cpp/src/zenith/android/surface_android.cpp#L11-L20) destroys the Vulkan surface on the successful path and calls `ANativeWindow_release`. The JNI code does not reset `g_engineInstance` or `g_windowInstance` after the delete. See [teardown](engine-lifecycle-and-ownership.md#teardown) for the actual order.
+1. **`onSurfaceCreated`: acquire the window reference.** The JNI bridge owns the reference returned by `ANativeWindow_fromSurface` through `g_window` and retains a JNI global reference to identify the active Java `Surface`. A new surface replaces the previous one only after acquisition succeeds; replacement first releases the old engine and window.
+2. **`onSurfaceChanged`: restart for the current surface.** Ignore other surfaces, stop any previous engine before replacement, and start an engine only for positive dimensions. `Engine`/`Application` borrow the window. On failure, the local engine unwinds and the callback logs the exception without publishing an engine; the window stays owned by JNI until destruction or replacement. See [initialization](engine-lifecycle-and-ownership.md#initialization).
+3. **`onSurfaceDestroyed`: release the current surface.** A matching callback first destroys the engine and its renderer, which joins the frame thread and destroys the `VkSurfaceKHR`. Then JNI releases its native window and Java references, even if startup never reached Vulkan. A callback for an older Java surface leaves the current owner alone.
 
-Source: [native-lib.cpp, `onSurfaceChanged` body](../../app/src/main/cpp/native-lib.cpp#L19-L24).
+Source: [native-lib.cpp, renderer replacement and JNI exception boundary](../../app/src/main/cpp/native-lib.cpp#L40-L57).
 
 ```cpp
-auto pair = std::make_pair(width, height);
+if (!isCurrentSurface(env, sfc)) {
+    return;
+}
 
-if (g_windowInstance != nullptr) {
-    g_engineInstance = new ZenithVK::Core::Engine(g_windowInstance);
-    g_engineInstance->run();
+g_engine.reset();
+if (width <= 0 || height <= 0) {
+    return;
+}
+
+try {
+    auto engine = std::make_unique<Engine>(g_window.get());
+    engine->run();
+    g_engine = std::move(engine);
+} catch (const std::exception& error) {
+    __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Renderer startup failed: %s", error.what());
+} catch (...) {
+    __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Renderer startup failed: unknown exception");
 }
 ```
 
@@ -81,23 +90,24 @@ sequenceDiagram
     participant R as Renderer
     participant T as Native render thread
     UI->>H: surfaceCreated
-    H->>J: onSurfaceCreated in lifecycleScope on main
-    J->>J: ANativeWindow_fromSurface into g_windowInstance
+    H->>J: onSurfaceCreated on main
+    J->>J: acquire and retain window and Java surface reference
     UI->>H: surfaceChanged
-    H->>J: onSurfaceChanged in lifecycleScope on main
-    alt g_windowInstance is non-null
-        J->>E: new Engine and run
-        E->>R: construct Renderer
-        R->>R: initialize Vulkan and try to build the demo scene
-        E->>R: renderer
-        alt Scene construction succeeded
-            R->>T: start std::thread
-            Note over UI,T: The frame loop is native. Construction above ran on main.
-        else Scene construction failed
-            Note over R: The constructor logged the error. No thread starts.
+    H->>J: onSurfaceChanged on main
+    alt Surface matches the active window
+        J->>J: reset the previous engine before replacement
+        opt Dimensions are positive
+            J->>E: construct Engine and run
+            E->>R: construct Renderer
+            R->>R: initialize Vulkan and demo scene
+            alt Initialization succeeds
+                E->>R: renderer
+                R->>T: start std::thread
+                E-->>J: retain engine
+            else Startup fails
+                Note over J,R: Owners unwind. JNI logs the exception and retains the window.
+            end
         end
-    else g_windowInstance is null
-        Note over J: No Engine is created.
     end
 ```
 
@@ -110,29 +120,28 @@ sequenceDiagram
     participant T as Native render thread
     participant S as Android Surface wrapper
     UI->>J: surfaceDestroyed calls onSurfaceDestroyed
-    J->>J: delete g_engineInstance
-    alt Engine existed and reached normal initialization
-        J->>E: destructor calls onCleanup
-        E->>R: g_renderer.reset
-        R->>T: set m_running false and join
-        T-->>R: frame loop has exited
-        R->>R: device wait and wrapper teardown
-        R->>S: destroy Vulkan surface and release ANativeWindow
-    else no Engine was created
-        Note over J,S: No Surface wrapper releases a reference acquired earlier.
+    alt Surface matches the active window
+        opt Engine exists
+            J->>E: reset engine
+            E->>R: reset Application's renderer
+            R->>T: set m_running false and join
+            T-->>R: frame loop has exited
+            R->>R: device wait and wrapper teardown
+            R->>S: destroy Vulkan surface
+        end
+        J->>J: release ANativeWindow and delete Java global reference
     end
-    Note over J: The globals are not cleared here.
 ```
 
 ### Thread and metrics boundary
 
-After constructing the renderer and scene, [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L114-L144) creates the thread that runs `drawScene()` and calls `update()` after an accepted present request. If scene creation failed, this function returns without starting a thread. The native `m_running` is the loop's atomic stop flag. The native destructor clears it before joining, and the render thread also clears it on exit. See [frame result handling](frame-lifecycle-and-synchronization.md#frame-result-handling) for retry and exit behavior. The Activity's separate `AtomicBoolean running` controls its metric polling coroutine and is set to `false` in `onDestroy`; it does not stop the C++ loop.
+After constructing the renderer and scene, [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L138-L170) creates the thread that runs the frame. Its `m_running` is an atomic stop flag cleared before the destructor joins the thread. The Activity's separate `AtomicBoolean running` controls metric polling and is cleared in `onDestroy`; it does not stop the C++ loop. See [frame result handling](frame-lifecycle-and-synchronization.md#frame-result-handling) for retry and exit behavior.
 
-[`onPostCreate`](../../app/src/main/java/com/mcdev/zenithengine/ui/activities/ZenithBackendActivity.kt#L89-L112) polls `getCurrentFPS()` and `getCurrentFrameTime()` and then delays for 1,000 ms. It displays FPS only. The metric source is a CPU-side loop interval, explained in [Frame Lifecycle](frame-lifecycle-and-synchronization.md#what-the-frame-metrics-measure). The JNI getters read the plain native globals being written by the render thread. The two atomic flags are not synchronization for those floats.
+[`onPostCreate`](../../app/src/main/java/com/mcdev/zenithengine/ui/activities/ZenithBackendActivity.kt#L80-L102) polls `getCurrentFPS()` and `getCurrentFrameTime()` every 1,000 ms. It displays FPS only. Both getters load the same atomic CPU interval, independently per call; FPS is its reciprocal when positive. See [frame metrics](frame-lifecycle-and-synchronization.md#what-the-frame-metrics-measure).
 
 ## Vulkan Contract
 
-Android's Java `Surface`, `ANativeWindow`, and Vulkan `VkSurfaceKHR` are distinct objects. [`Surface::createAndroidSurface`](../../app/src/main/cpp/src/zenith/android/surface_android.cpp#L22-L40) passes the `ANativeWindow` in `VkAndroidSurfaceCreateInfoKHR` to `vkCreateAndroidSurfaceKHR`, resolved for the instance. The resulting surface is then used to query presentation support and create the swapchain. All swapchains for a surface must be destroyed before [`vkDestroySurfaceKHR`](https://docs.vulkan.org/refpages/latest/refpages/source/vkDestroySurfaceKHR.html). Destroying the Vulkan object severs the association with the native surface; the `ANativeWindow_fromSurface` reference still needs a matching `ANativeWindow_release`.
+Android's Java `Surface`, `ANativeWindow`, and Vulkan `VkSurfaceKHR` are distinct objects. [`Surface::createAndroidSurface`](../../app/src/main/cpp/src/zenith/android/surface_android.cpp#L15-L36) passes the borrowed window in `VkAndroidSurfaceCreateInfoKHR` to `vkCreateAndroidSurfaceKHR`, resolved for the instance. The resulting surface is then used to query presentation support and create the swapchain. All swapchains for a surface must be destroyed before [`vkDestroySurfaceKHR`](https://docs.vulkan.org/refpages/latest/refpages/source/vkDestroySurfaceKHR.html); JNI separately balances the reference it acquired from the Java surface.
 
 | Boundary | Preconditions | Postconditions and lifetime requirements |
 | --- | --- | --- |
@@ -149,10 +158,10 @@ Tying renderer lifetime to `SurfaceHolder` is consistent with the renderer depen
 
 ## Known Issues and Validation
 
-See [Android lifecycle, memory, and assets in the audit](../TECHNICAL_AUDIT.md#5-android-lifecycle-memory-and-assets) for repeated `surfaceChanged` overriding an engine pointer, window references that are not balanced on all paths, the main-thread waits, the metrics data race, and the API 30 call despite `minSdk = 24`. The normal startup diagram is conditional on successful creation; it does not establish that repeated changes or partial initialization preserve the same ownership.
+The [audit's Android findings](../TECHNICAL_AUDIT.md#5-android-lifecycle-memory-and-assets) include the original window ownership and metrics races. The callbacks now contain startup exceptions and release the prior engine before replacement. Main-thread initialization and teardown still need measurement; a device that cannot initialize Vulkan can still enter the backend and log a startup error.
 
-For a manual smoke test, launch from Android Studio on a Vulkan-capable `arm64-v8a` target with API 30 or later and tap **Zenith backend**. The expected scene, if setup and submission succeed, is a rotating textured quad. Exit using Back and reopen the viewport. For lifecycle validation, trace callback ordering on entry, size changes, exit, and reopening; measure time in initialization or `join` on the main thread and check whether window acquisitions and releases balance. Metric publication needs a concurrency check separately from observing a plausible FPS number.
+For a manual smoke test, open **Zenith backend** on a supported Vulkan-capable `arm64-v8a` target. Verify the first textured frame, then resize or recreate the surface, exit using Back, and reopen. Check that a replacement starts only after the old render thread joins. Inspect the FPS and frame time getters during normal rendering and confirm the sample returns to zero after the thread exits. In a startup failure run, destroying the surface should still release the window even though JNI retained no engine. Test API 24–29 separately if a device is available to verify the insets call. Use the [CPU trace procedure](frame-lifecycle-and-synchronization.md#cpu-trace-and-gpu-baseline) to distinguish initialization, frame processing, and teardown time.
 
 ## Future Considerations
 
-A single explicit window owner across acquisition, construction, and release would make the current JNI boundary easier to reason about. Moving expensive work away from the main callback or publishing a synchronized metric snapshot are local options. Any thread placement change would have to preserve the surface callback's lifetime contract and the queue and pool synchronization described in [Command Buffer Recording](command-buffers.md#vulkan-contract).
+Moving expensive work away from the main callback would have to preserve the surface lifetime contract and the queue and pool synchronization described in [Command Buffer Recording](command-buffers.md#vulkan-contract).

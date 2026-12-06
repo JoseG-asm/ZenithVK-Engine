@@ -56,7 +56,7 @@ classDiagram
 
 ### Secondary recording
 
-After getting a valid image index, [`Scene::drawScene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L312-L336) calls `recordCommands(i)` for each object. `Renderable` delegates to its `CommandEncoder` and returns the secondary handle for the scratch list. The source records these encoders **sequentially on the render thread**. Secondary command buffers are compatible with other recording strategies, but their existence is not evidence of parallel recording in ZenithVK.
+After acquiring image `i` and waiting for any tracked prior graphics submission for `i`, [`Scene::drawScene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L328-L345) publishes its UBOs and calls `recordCommands(i)` for each object. `Renderable` delegates to its `CommandEncoder` and returns the secondary handle for the scratch list. The source records these encoders **sequentially on the render thread**. Secondary command buffers are compatible with other recording strategies, but their existence is not evidence of parallel recording in ZenithVK.
 
 In [`CommandEncoder::recordCommands`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L75-L127):
 
@@ -105,6 +105,7 @@ sequenceDiagram
     participant S as Scene drawScene
     participant E as Each Renderable encoder
     participant C as CommandBuffer
+    S->>S: observe completion of any prior graphics use of i and write its UBOs
     loop Each active renderable for image i
         S->>E: recordCommands(i)
         alt secondary not already recorded after dirty check
@@ -177,7 +178,7 @@ stateDiagram-v2
 
 - **Before recording:** the pool and handles must exist, and the buffer must be in a state that permits beginning or resetting it. Host access to a pool and its buffers has external synchronization requirements. The current startup and render loop use the pool from different phases, not worker threads recording against it concurrently.
 - **Before executing a secondary:** the primary must be in the appropriate subpass, the secondary must be valid for it, and the framebuffer specified in inheritance must match when non-null. `vkCmdExecuteCommands` requires a nonzero command buffer count. See [vkCmdExecuteCommands](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdExecuteCommands.html).
-- **While pending:** do not reset or free a pending recording or resources the GPU still accesses. In this code, only the primary is begun with `SIMULTANEOUS_USE`. The secondaries are not eligible for resubmission while pending; the primary's flag does not change their usage. See [vkQueueSubmit](https://docs.vulkan.org/refpages/latest/refpages/source/vkQueueSubmit.html) for the rules on both levels.
+- **While pending:** do not reset or free a pending recording or resources the GPU still accesses. In this code, only the primary is begun with `SIMULTANEOUS_USE`. The secondaries are not eligible for resubmission while pending; the primary's flag does not change their usage. The [per-image submission check](frame-lifecycle-and-synchronization.md#one-frame-through-the-source) covers both the recordings and their matrix reads. See [vkQueueSubmit](https://docs.vulkan.org/refpages/latest/refpages/source/vkQueueSubmit.html) for the rules on both levels.
 - **After changing a referenced resource:** invalidate or replace the affected recordings as required and defer destroying former resources until their uses complete. See [Vulkan command buffer lifecycle](https://docs.vulkan.org/spec/latest/chapters/cmdbuffers.html#commandbuffers-lifecycle) and [descriptor update rules](https://docs.vulkan.org/refpages/latest/refpages/source/vkUpdateDescriptorSets.html).
 
 ## Inferred Intent

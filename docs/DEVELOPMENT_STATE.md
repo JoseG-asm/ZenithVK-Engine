@@ -4,11 +4,11 @@ Operational record for resuming development. The [technical audit](TECHNICAL_AUD
 
 ## Current Phase
 
-**Phase 2 — Engine Stabilization**, on `fix/renderer-stability` as reported by the developer. Phase 1 (Agentic Engineering preparation) is complete. Component system improvements and Project Odyssey development remain later phases.
+**Phase 2 — Engine Stabilization**, on `fix/renderer-stability`. The current startup and frame baseline is ready for its first Android validation. Phase 1 (Agentic Engineering preparation) is complete. Engine component integration is in scope after its descriptor and recording dependencies; Project Odyssey gameplay remains out of scope.
 
 ## Current Objective and Approved Scope
 
-The developer approved the stabilization roadmap and authorized **T01 (opt-in Vulkan Debug validation and diagnostics)**, **T11 (frame and WSI result handling)**, and **T13 (per-image presentation semaphore reuse)**. T13 preserves two graphics slots and adds no device-wide or queue-wide wait to the frame loop. Further implementation requires authorization. Prioritize critical Vulkan correctness and CPU/GPU synchronization, bring performance instrumentation and bottleneck investigation forward, and preserve the current architecture and performance mechanisms. Android UI, layouts, and aesthetics are outside scope. The T18 device compatibility restriction is not approved. Builds, runtime testing, and Git commits, pushes, and merges remain under the developer's exclusive control.
+The developer authorized autonomous, incremental work on the remaining stabilization roadmap, including CPU/GPU profiling and existing entity/component integration. Prioritize critical Vulkan correctness and synchronization before device-dependent tuning. Preserve the engine architecture, two graphics slots, command caching, shader interface, and application appearance. Major architecture or compatibility decisions still require the developer; the T18 device restriction is not approved. The developer owns builds, device tests, shader compilation, and Git operations.
 
 ## Completed Milestones
 
@@ -18,15 +18,19 @@ The developer approved the stabilization roadmap and authorized **T01 (opt-in Vu
 - **T01 device evidence (developer):** The opt-in with the layer present reached repeated submit and present calls on Android and reproduced audit finding #3. See the [T01 Android baseline](#t01-android-baseline).
 - **T11 implementation (agent):** The [frame loop checks fence wait, acquire, fence reset, submit, and present results](architecture/frame-lifecycle-and-synchronization.md#frame-result-handling). It retries the same slot on a timeout or acquire `VK_NOT_READY`, accepts `VK_SUBOPTIMAL_KHR`, and stops on other failures. Fence wait and acquire request 50 ms per attempt.
 - **T11 build, run, and commit (developer):** Built and ran T11 on Android with validation layers active. The known errors persisted, with no new error types in the captured Logcat. The developer confirmed the previous commit. Individual timeout and terminal failure paths were not reported.
-- **T13 implementation (agent):** [`Scene` selects one render-finished semaphore per actual swapchain image](architecture/frame-lifecycle-and-synchronization.md#resource-indexing). Graphics fences and acquire semaphores stay per slot. Scene synchronization creation releases successful allocations on partial failure, and `Renderer` does not start a thread if scene construction fails.
+- **T13 (agent implementation; local commit `ecb02bf` observed):** [`Scene` selects one render-finished semaphore per actual swapchain image](architecture/frame-lifecycle-and-synchronization.md#resource-indexing). Graphics fences and acquire semaphores stay per slot. Scene synchronization creation releases successful allocations on partial failure. Device verification is pending.
+- **Startup and frame baseline (agent, working tree):** T02 gives the JNI callbacks one window owner and each `Application` its renderer, serializes replacement, and catches startup exceptions. T05 uses compatible system bar insets across the declared API range. T03 sizes and checks descriptor allocations. T12 waits for the relevant earlier graphics submission and writes UBOs before submit; a preparation exception enters the abandoned-acquire path. T14 publishes a monotonic CPU frame interval atomically and exposes initialization, frame, and teardown trace slices.
+- **Memory and upload work (agent, working tree):** Buffer creation, binding, and mapping roll back on failure (T06). Vertex upload records an explicit transfer-to-vertex-input dependency (T07). Texture load frees decoded pixels after staging and rolls back the uploaded image if view creation or set allocation fails. `TextureLoader::load` is constructor-only. General image creation rollback, one-shot failure handling, upload batching, and safe texture replacement/recycling remain pending.
 
 ## Pending Tasks
 
 - Complete the T01 comparisons in Android Studio: Debug with the opt-in off and no externally forced layer, and Debug with the opt-in on but the layer absent. Record the first Vulkan failure or VUID, or the last renderer stage reached.
+- Validate first-frame rendering, surface replacement and reopening, and metric publication using the [Android smoke test](architecture/android-lifecycle.md#known-issues-and-validation). Check uniform and texture descriptor allocation failures using the [descriptor validation procedure](architecture/descriptors-and-shaders.md#known-issues-and-validation).
 - Run the [T13 presentation semaphore check](architecture/frame-lifecycle-and-synchronization.md#manual-presentation-semaphore-validation) with a fresh capture through repeated reacquisitions. Verify that `VUID-vkQueueSubmit-pSignalSemaphores-00067` no longer appears on the path that reproduced it.
 - Complete the [targeted T11 checks](architecture/frame-lifecycle-and-synchronization.md#manual-frame-result-validation) for timeout, submission failure, and controlled exit on surface invalidation. The reported run covered normal rendering with the layer enabled.
 - Track persistent `VK_SUBOPTIMAL_KHR` and swapchain recreation under T19, and the observed transform mismatch under T15 (surface capabilities and transform).
-- Plan focused CPU/GPU instrumentation before tuning suspected bottlenecks. Collect normal-renderer timings with validation and verbose diagnostics disabled.
+- Collect a CPU System Trace with validation and verbose diagnostics disabled. Establish GPU timestamps or device GPU traces before changing MSAA, sample shading, or attachment storage for performance.
+- Next implementation after the baseline: device and surface capability checks (T04/T15), render-target correctness (T16/T17), and remaining allocation and upload failure handling. Presentation retirement and recreation depend on a validated WSI lifecycle; descriptor isolation and cache invalidation precede rendering experimental entities.
 
 ## Architectural Decisions to Carry Forward
 
@@ -40,19 +44,19 @@ T01 addresses the diagnostic setup portion of [audit section 7](TECHNICAL_AUDIT.
 
 | Area | Status and evidence to carry forward |
 | --- | --- |
-| Descriptor capacity and UBO ordering | **Open.** The observed present calls do not verify [descriptor pool capacity (#1)](TECHNICAL_AUDIT.md#1-descriptor-pool-capacity-is-below-the-minimum-scene-requirement) or [mapped UBO write ordering (#2, T12)](TECHNICAL_AUDIT.md#2-ubo-writes-occur-after-the-submission-that-reads-them). |
+| Descriptor capacity and UBO ordering | **Addressed in source (T03/T12); device checks pending.** [Finding #1](TECHNICAL_AUDIT.md#1-descriptor-pool-capacity-is-below-the-minimum-scene-requirement): `2N` uniform descriptors, 50 texture descriptors, and `2N + 50` sets. [Finding #2](TECHNICAL_AUDIT.md#2-ubo-writes-occur-after-the-submission-that-reads-them): wait for the last tracked graphics reader of `i` before writing its mapped ranges, then submit. |
 | Presentation semaphore reuse | **Addressed in T13 for steady-state rendering; device verification pending.** [Finding #3](TECHNICAL_AUDIT.md#3-presentation-semaphore-reuse-relies-on-the-wrong-completion-guarantee) was reproduced before this change. Final presentation retirement and device compatibility remain open under T18. |
 | Frame result handling and recovery | **Partially addressed (T11); Android run reported, targeted failure checks pending.** The loop propagates the results in [finding #4](TECHNICAL_AUDIT.md#4-acquire-submit-and-present-lack-failure-propagation-and-recovery). `VK_ERROR_OUT_OF_DATE_KHR` and `VK_ERROR_SURFACE_LOST_KHR` stop the current loop. Recreation remains T19. |
 | Surface setup | **Open.** [Finding #8](TECHNICAL_AUDIT.md#8-surface-setup-assumes-dimensions-and-transforms-that-may-not-apply) covers surface capability checks and swapchain parameters. |
-| Other Vulkan correctness | **Open.** [Findings 5–7](TECHNICAL_AUDIT.md#5-vertex-upload-has-no-explicit-dependency-for-vertex-fetch) cover vertex upload visibility, the 1× MSAA resolve path, and device negotiation. |
+| Other Vulkan correctness | **Partially addressed.** The vertex upload dependency in [finding #5](TECHNICAL_AUDIT.md#5-vertex-upload-has-no-explicit-dependency-for-vertex-fetch) is recorded. The 1× MSAA resolve path and device negotiation (#6–#7) remain open. |
 | Scene and components | **Open.** [Findings 9–13](TECHNICAL_AUDIT.md#4-entities-objects-and-scene-scalability) cover the disconnected entity path, component inputs and ownership, descriptor aliasing, and invalidation during scene changes. |
-| Android lifecycle, memory, and assets | **Open.** [Audit section 5](TECHNICAL_AUDIT.md#5-android-lifecycle-memory-and-assets) covers surface ownership, main-thread waits, metrics, partial cleanup, and asset loading. |
+| Android lifecycle, memory, and assets | **Partially addressed.** Window ownership, JNI exception containment, insets compatibility, CPU metric publication, buffer rollback, and texture decode lifetime are implemented for the paths above. Main-thread waits, remaining wrapper rollback, texture reload, and asset validation in [audit section 5](TECHNICAL_AUDIT.md#5-android-lifecycle-memory-and-assets) are open. |
 | Performance and technical debt | **Pending measurement or follow-up.** See [mobile GPU hypotheses](TECHNICAL_AUDIT.md#6-mobile-gpu-performance-static-facts-and-hypotheses) and [technical debt](TECHNICAL_AUDIT.md#7-technical-debt-and-architectural-direction). |
 
 ## Validation Status
 
-- **Agent validation:** T01 option wiring and diagnostics reviewed against the source. T11 static checks covered call ordering, retry, abandoned-acquire cleanup, and teardown. T13 static checks covered allocation by actual image count, partial cleanup, matching submit/present semaphores, and preservation of slot synchronization and frame-loop waits. Verified 357 local documentation links and 25 source excerpts; parsed 30 Mermaid diagrams.
-- **Developer verification pending:** T13 build and device checks, targeted T11 failures, the two remaining T01 configurations, visible output, reliable teardown and reopen, GPU performance, and packaged SPIR-V correspondence with GLSL.
+- **Agent static validation:** Checked frame ordering, stop/abort paths, descriptor capacity, rollback, window ownership, metric publication, and the vertex upload dependency. The pinned NDK Clang accepted all 32 native translation units in syntax-only mode for `arm64-v8a` with validation on and `armeabi-v7a` with it off. Checked local documentation links and 25 source excerpts, parsed 30 Mermaid diagrams, and passed `git diff --check`. This did not link the app or exercise Vulkan.
+- **Developer verification pending:** Startup/frame baseline build and device checks (including T13), targeted T11 failures, the two remaining T01 configurations, visible output, reliable teardown and reopen, CPU/GPU measurements, and packaged SPIR-V correspondence with GLSL. No build or device test for this baseline has been reported.
 
 ### T01 Android baseline
 
@@ -67,4 +71,4 @@ The developer's 2026-12-06 Logcat capture confirms that `VK_LAYER_KHRONOS_valida
 
 ## Next Recommended Action
 
-Run the [T13 validation procedure](architecture/frame-lifecycle-and-synchronization.md#manual-presentation-semaphore-validation) on the target that reproduced finding #3 and record the Logcat result. Recheck teardown separately and retain the [Vulkan Guide's reuse contract](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html) for any subsequent swapchain lifecycle changes.
+Validate the startup and frame baseline on the target that reproduced finding #3: check the first frame, repeated reacquisitions with more images than slots, surface changes, and exit/reopen with validation enabled. Report the first failure or new VUID, if any, and capture CPU timing with validation disabled. This establishes the device baseline for the next device negotiation and swapchain/render-target changes.

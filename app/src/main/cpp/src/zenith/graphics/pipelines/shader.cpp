@@ -37,6 +37,10 @@ void ZenithVK::Graphics::Shader::createShaderModule() {
 
 ZenithVK::Graphics::VertexBuffer::VertexBuffer(Device* device, const std::vector<Vertex>& vertices) : m_vulkanDevice(device), m_verticesReference(vertices) {
     m_cmdCopyBuffer = Driver::GetDriver().GetProcAddr<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
+    m_cmdPipelineBarrier = Driver::GetDriver().GetProcAddr<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
+    if (!m_cmdCopyBuffer || !m_cmdPipelineBarrier) {
+        Util::CHECK_VK_RESULT(VK_ERROR_INITIALIZATION_FAILED, "Resolve vertex upload functions", []() {});
+    }
 }
 
 ZenithVK::Graphics::VertexBuffer::~VertexBuffer() {
@@ -82,6 +86,19 @@ void ZenithVK::Graphics::VertexBuffer::copyStagingToDeviceBuffer(
     copyRegion.size = copySize;
 
     m_cmdCopyBuffer(copyOperation, m_vertexStagingBuffer->GetBuffer(), m_vertexDeviceBuffer->GetBuffer(), 1, &copyRegion);
+
+    VkBufferMemoryBarrier vertexBarrier{};
+    vertexBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    vertexBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vertexBarrier.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+    vertexBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    vertexBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    vertexBarrier.buffer = m_vertexDeviceBuffer->GetBuffer();
+    vertexBarrier.offset = 0;
+    vertexBarrier.size = copyRegion.size;
+    m_cmdPipelineBarrier(copyOperation, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                         0, 0, nullptr, 1, &vertexBarrier, 0, nullptr);
+
     oneShotCmdBufferToCopy->endSingleTimeCommands(copyOperation);
 }
 
@@ -91,17 +108,7 @@ ZenithVK::Graphics::UniformBuffer::UniformBuffer(ZenithVK::Graphics::Device *dev
 
 }
 
-ZenithVK::Graphics::UniformBuffer::~UniformBuffer() {
-    for (int i = 0; i < m_vulkanSwapChain->GetSwapchainDetails().imageCount; ++i) {
-        if (i < uniformCameraBuffers.size() && uniformCameraBuffers[i]) {
-            uniformCameraBuffers[i].reset();
-        }
-
-        if (i < uniformTransformBuffers.size() && uniformTransformBuffers[i]) {
-            uniformTransformBuffers[i].reset();
-        }
-    }
-}
+ZenithVK::Graphics::UniformBuffer::~UniformBuffer() = default;
 
 void ZenithVK::Graphics::UniformBuffer::allocateCameraBuffer() {
     auto imageCount = m_vulkanSwapChain->GetSwapchainDetails().imageCount;
@@ -118,7 +125,7 @@ void ZenithVK::Graphics::UniformBuffer::allocateCameraBuffer() {
     }
 }
 
-void ZenithVK::Graphics::UniformBuffer::updateCameraBuffer(float deltaTime, u32 currentImage, glm::vec3 cameraPos) {
+void ZenithVK::Graphics::UniformBuffer::updateCameraBuffer(u32 currentImage, glm::vec3 cameraPos) {
     Camera::UniformBufferObject ubo{};
     auto swapChainExtent = m_vulkanSwapChain->GetSwapchainDetails().extent;
 
@@ -154,9 +161,8 @@ void ZenithVK::Graphics::UniformBuffer::allocateTransformBuffer() {
     }
 }
 
-void ZenithVK::Graphics::UniformBuffer::updateTransformBuffer(float deltaTime, u32 currentImage,
-                                                              glm::mat4 model) {
-    glm::mat4 data = model;
-    memcpy(uniformTransformBuffers[currentImage]->GetMappedPtr(), &data, sizeof(ObjectTransform));
+void ZenithVK::Graphics::UniformBuffer::updateTransformBuffer(u32 currentImage, const glm::mat4& model) {
+    const ObjectTransform data{model};
+    memcpy(uniformTransformBuffers[currentImage]->GetMappedPtr(), &data, sizeof(data));
 }
 

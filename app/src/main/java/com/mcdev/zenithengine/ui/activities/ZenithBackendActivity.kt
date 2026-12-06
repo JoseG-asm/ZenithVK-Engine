@@ -1,17 +1,15 @@
 package com.mcdev.zenithengine.ui.activities
 
-import android.os.Build
 import android.os.Bundle
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceHolder.*
 import android.view.SurfaceView
-import android.view.WindowInsets
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
-import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.mcdev.zenithengine.databinding.ActivityZenithBackendBinding
@@ -36,7 +34,7 @@ class ZenithBackendActivity : AppCompatActivity() {
         enableEdgeToEdge()
 
         val controller = WindowInsetsControllerCompat(window, window.decorView)
-        controller.hide(WindowInsets.Type.systemBars())
+        controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
         binding = ActivityZenithBackendBinding.inflate(layoutInflater)
@@ -54,19 +52,12 @@ class ZenithBackendActivity : AppCompatActivity() {
                 width: Int,
                 height: Int
             ) {
-                lifecycleScope.launch {
-                    onSurfaceChanged(holder.surface, format, width, height)
-
-                    // render is running now
-                    running.set(true)
-                }
+                onSurfaceChanged(holder.surface, format, width, height)
+                running.set(true)
             }
 
             override fun surfaceCreated(holder: SurfaceHolder) {
-                lifecycleScope.launch {
-                    // in new thread
-                    onSurfaceCreated(holder.surface)
-                }
+                onSurfaceCreated(holder.surface)
             }
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -86,7 +77,6 @@ class ZenithBackendActivity : AppCompatActivity() {
         })
     }
 
-    @RequiresApi(Build.VERSION_CODES.O)
     override fun onPostCreate(savedInstanceState: Bundle?) {
         super.onPostCreate(savedInstanceState)
 

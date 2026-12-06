@@ -2,6 +2,10 @@
 
 #include "engine.h"
 
+namespace ZenithVK::Graphics {
+    class Renderer;
+}
+
 namespace ZenithVK::Core {
     class IApplication {
     public:
@@ -15,6 +19,7 @@ namespace ZenithVK::Core {
     class Application : public IApplication {
     public:
         explicit Application(ANativeWindow* androidWindow);
+        ~Application();
 
         void onInitRenderer() override;
         void onMainLoop() override;
@@ -22,5 +27,6 @@ namespace ZenithVK::Core {
 
     private:
         ANativeWindow* m_androidNativeWindow;
+        std::unique_ptr<Graphics::Renderer> m_renderer;
     };
 }

@@ -16,6 +16,11 @@ namespace ZenithVK::Graphics {
         DescriptorSet(Device* device, Swapchain* swapchain);
         ~DescriptorSet();
 
+        DescriptorSet(const DescriptorSet&) = delete;
+        DescriptorSet& operator=(const DescriptorSet&) = delete;
+        DescriptorSet(DescriptorSet&&) = delete;
+        DescriptorSet& operator=(DescriptorSet&&) = delete;
+
         VkDescriptorSetLayout GetTransformDescriptorSetLayout() {
             return m_vulkanTransformDescriptorSetLayout;
         }
@@ -43,18 +48,18 @@ namespace ZenithVK::Graphics {
         void bindTransformSets(UniformBuffer* transformUbo);
 
     private:
-        void createTextureDescriptorSetLayout();
-        void createCameraDescriptorSetLayout();
-        void createTransformDescriptorSetLayout();
+        VkDescriptorSetLayout createDescriptorSetLayout(VkDescriptorType type, VkShaderStageFlags stages,
+                                                        const char* operation);
         void createDescriptorPool();
+        void destroyDescriptorResources() noexcept;
 
         Device* m_vulkanDevice;
-        Swapchain* m_vulkanSwapChain;
+        const u32 m_imageCount;
 
-        VkDescriptorSetLayout m_vulkanCameraDescriptorSetLayout;
-        VkDescriptorSetLayout m_vulkanTransformDescriptorSetLayout;
-        VkDescriptorSetLayout m_vulkanTextureDescriptorSetLayout;
-        VkDescriptorPool m_vulkanDescriptorPool;
+        VkDescriptorSetLayout m_vulkanCameraDescriptorSetLayout = VK_NULL_HANDLE;
+        VkDescriptorSetLayout m_vulkanTransformDescriptorSetLayout = VK_NULL_HANDLE;
+        VkDescriptorSetLayout m_vulkanTextureDescriptorSetLayout = VK_NULL_HANDLE;
+        VkDescriptorPool m_vulkanDescriptorPool = VK_NULL_HANDLE;
 
         // camera sets
         std::vector<VkDescriptorSet> m_cameraDescriptorSets;

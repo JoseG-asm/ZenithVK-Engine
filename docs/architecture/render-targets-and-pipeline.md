@@ -8,7 +8,7 @@ The swapchain supplies the images Android can present. The renderer does not dra
 
 ### Swapchain selection
 
-[`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L34-L63) reads the native window dimensions and constructs a `customExtent`, but passes `nullptr` for that argument when constructing `Swapchain`. The active path thus uses the surface-derived extent, not the calculated `customExtent`.
+[`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L65-L94) reads the native window dimensions and constructs a `customExtent`, but passes `nullptr` for that argument when constructing `Swapchain`. The active path thus uses the surface-derived extent, not the calculated `customExtent`.
 
 [`Swapchain::createSwapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L64-L218) makes these decisions:
 

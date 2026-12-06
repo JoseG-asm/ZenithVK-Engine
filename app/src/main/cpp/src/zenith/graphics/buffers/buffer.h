@@ -14,7 +14,12 @@ namespace ZenithVK::Graphics {
         Buffer(Device* device);
         ~Buffer();
 
-        void allocateBuffer(size_t size, VkBufferUsageFlagBits usage, VkMemoryPropertyFlagBits property, bool host_visible);
+        Buffer(const Buffer&) = delete;
+        Buffer& operator=(const Buffer&) = delete;
+        Buffer(Buffer&&) = delete;
+        Buffer& operator=(Buffer&&) = delete;
+
+        void allocateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties, bool hostVisible);
 
         VkBuffer GetBuffer() {
             return m_vulkanBuffer;
@@ -25,11 +30,13 @@ namespace ZenithVK::Graphics {
         }
 
     private:
+        void releaseAllocation() noexcept;
+
         Device* m_vulkanDevice;
 
         // buffer alloc things
-        VkBuffer m_vulkanBuffer;
-        VkDeviceMemory m_vulkanMemory;
+        VkBuffer m_vulkanBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory m_vulkanMemory = VK_NULL_HANDLE;
         void* m_vulkanMemoryMappedPtr{nullptr};
 
         // functions
