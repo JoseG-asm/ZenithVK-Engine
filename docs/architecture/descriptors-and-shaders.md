@@ -160,7 +160,7 @@ On the valid path, set 1 connects that `sampler2D` to the uploaded `R8G8B8A8_SRG
 
 ### Shader modules and packaged assets
 
-[`compile.bat`](../../app/src/main/assets/shaders/compile.bat) is the manual Windows shader compilation path. The build packages the existing `.spv` files; it does not regenerate them from GLSL. `ZenithApplication` copies the packaged files to `filesDir`, and [`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L63-L70) passes the two absolute paths under `/data/data/com.mcdev.zenithengine/files/` to `Pipeline`.
+[`compile.bat`](../../app/src/main/assets/shaders/compile.bat) is the manual Windows shader compilation path. The build packages the existing `.spv` files; it does not regenerate them from GLSL. `ZenithApplication` copies the packaged files to `filesDir`, and [`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L65-L72) passes the two absolute paths under `/data/data/com.mcdev.zenithengine/files/` to `Pipeline`.
 
 [`Shader::Shader`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L13-L35) reads binary bytes through `AssetsManager`. `createShaderModule` sets `codeSize` from the byte count and supplies `pCode` by reinterpreting the storage as `const uint32_t*`, then calls `vkCreateShaderModule`. `Pipeline` uses each module with entry point `"main"` and retains the shader wrappers until teardown.
 

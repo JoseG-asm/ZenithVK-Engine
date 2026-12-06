@@ -21,6 +21,8 @@
 #include "graphics/driver.h"
 #include "graphics/util.h"
 
+#include <exception>
+
 ZenithVK::Graphics::Util::Log logger(ANDROID_LOG_ERROR, "ZenithVK Renderer");
 
 ZenithVK::Graphics::Renderer::Renderer(ANativeWindow *window) : m_running(false) {
@@ -73,11 +75,15 @@ ZenithVK::Graphics::Renderer::Renderer(ANativeWindow *window) : m_running(false)
     m_descriptorSetsInstance->allocateDescriptorSets();
     m_vulkanCommandBufferInstance->createCommandBuffers(m_vulkanSwapchainInstance.get());
 
-    // create new scene
-    m_scene = std::make_unique<Scene>(m_vulkanPipelineInstance.get(),
-                                      m_descriptorSetsInstance.get(),
-                                      m_vulkanSwapchainInstance.get(), m_vulkanDeviceInstance.get(),
-                                      m_vulkanCommandBufferInstance.get());
+    try {
+        m_scene = std::make_unique<Scene>(m_vulkanPipelineInstance.get(),
+                                          m_descriptorSetsInstance.get(),
+                                          m_vulkanSwapchainInstance.get(), m_vulkanDeviceInstance.get(),
+                                          m_vulkanCommandBufferInstance.get());
+    } catch (const std::exception& error) {
+        __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Scene initialization failed: %s", error.what());
+        return;
+    }
 
     //EntityID cube = m_scene->newEntity();
    // m_scene->addComponent<Camera>(cube);
@@ -106,6 +112,10 @@ float g_fps = 0;
 float g_frameTime = 0;
 
 void ZenithVK::Graphics::Renderer::renderer() {
+    if (!m_scene) {
+        return;
+    }
+
     m_scene->computeDeltaDeviation();
     m_running.store(true);
     m_renderThread = std::thread([this] {

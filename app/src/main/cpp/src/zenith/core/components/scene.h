@@ -4,6 +4,7 @@
 
 #include "graphics/pipelines/shader.h"
 
+#include <vector>
 
 // forward declarations
 namespace ZenithVK::Graphics {
@@ -32,6 +33,11 @@ namespace ZenithVK::Graphics {
         Scene(Pipeline* pipeline, DescriptorSet* sets, Swapchain* swapchain, Device* device, CommandBuffer* commandBuffer);
         ~Scene();
 
+        Scene(const Scene&) = delete;
+        Scene& operator=(const Scene&) = delete;
+        Scene(Scene&&) = delete;
+        Scene& operator=(Scene&&) = delete;
+
         void computeDeltaDeviation();
 
         [[nodiscard]] VkResult drawScene();
@@ -57,6 +63,7 @@ namespace ZenithVK::Graphics {
 
     private:
         VkResult abortAcquiredFrame(VkResult result, const char* operation, u32 imageIndex);
+        void destroyFrameSynchronization() noexcept;
 
         // contexts
         Device* m_vulkanDevice;
@@ -81,9 +88,9 @@ namespace ZenithVK::Graphics {
         // synchronization
         static const int MAX_FRAMES_IN_FLIGHT = 2; // double buffer
 
-        VkSemaphore m_renderFinishedSemaphores[MAX_FRAMES_IN_FLIGHT];
-        VkSemaphore m_imageAvailableSemaphores[MAX_FRAMES_IN_FLIGHT];
-        VkFence m_inFlightFences[MAX_FRAMES_IN_FLIGHT];
+        std::vector<VkSemaphore> m_renderFinishedSemaphores; // One per swapchain image.
+        VkSemaphore m_imageAvailableSemaphores[MAX_FRAMES_IN_FLIGHT]{};
+        VkFence m_inFlightFences[MAX_FRAMES_IN_FLIGHT]{};
 
         // current frame in process
         size_t m_currentFrame = 0;

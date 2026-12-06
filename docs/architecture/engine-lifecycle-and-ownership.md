@@ -38,7 +38,7 @@ void ZenithVK::Core::Application::onCleanup() {
 
 ### Initialization
 
-[`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L26-L103) runs synchronously before the render thread starts. Follow the dependency order:
+[`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L28-L109) runs synchronously before the render thread starts. Follow the dependency order:
 
 | Step | What the constructor does | Why it is needed at that point |
 | --- | --- | --- |
@@ -48,24 +48,28 @@ void ZenithVK::Core::Application::onCleanup() {
 | 4. Swapchain and render targets | Creates `Swapchain` with a null custom extent pointer, even though the constructor calculated a `customExtent`. `Swapchain` creates the swapchain images/views, then `Msaa`, `DepthBuffer`, `Renderpass`, and `Framebuffer`. | The actual image count, extent, format, render pass, and views are inputs to later allocations and graphics state. See [Render Targets](render-targets-and-pipeline.md). |
 | 5. Descriptor layouts and pipeline | Creates `DescriptorSet`, including its layouts and pool, then creates `Pipeline`, loading the two packaged shader modules and forming a pipeline layout. | The pipeline needs the descriptor layouts and compatible render pass; the individual descriptor sets can be allocated afterward. |
 | 6. Per-image resources | Calls `allocateDescriptorSets()` and then `createCommandBuffers()` using the established image count. | This is where the actual `N` fixes the number of camera/transform sets and primary command buffers, independently of the number of frame slots. |
-| 7. Scene and object | Constructs `Scene` and its managers and synchronization objects, then constructs one `Renderable` and transfers it into the scene under `"cube"`. | The demo's texture, camera/transform buffers, mesh, and secondary command buffers need the graphics context, descriptors, and pool to exist. Recording for a given image is deferred to drawing. |
-| 8. Render thread | `Engine::run` proceeds to `Application::onMainLoop`, which calls `Renderer::renderer` after the constructor returns. | The new thread can traverse the completed scene and context. The caller that creates the renderer performs the initialization work, not this thread. |
+| 7. Scene and object | Constructs `Scene` with two graphics fences and acquire semaphores, plus one render-finished semaphore per swapchain image. Then constructs one `Renderable` and transfers it into the scene under `"cube"`. | The actual image count sizes the presentation semaphore table. The demo's texture, camera/transform buffers, mesh, and secondaries need the graphics context, descriptors, and pool to exist. Recording for a given image is deferred to drawing. |
+| 8. Render thread | `Engine::run` proceeds to `Application::onMainLoop`, which calls `Renderer::renderer` after the constructor returns. A failed scene construction is logged and leaves no scene to run. | The new thread can traverse the completed scene and context. The caller that creates the renderer performs the initialization work, not this thread. |
 
-Source: [renderer.cpp, per-image allocation and scene creation](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L72-L80).
+Source: [renderer.cpp, per-image allocation and scene creation](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L74-L86).
 
 ```cpp
 // create all primary command buffers to frames
 m_descriptorSetsInstance->allocateDescriptorSets();
 m_vulkanCommandBufferInstance->createCommandBuffers(m_vulkanSwapchainInstance.get());
 
-// create new scene
-m_scene = std::make_unique<Scene>(m_vulkanPipelineInstance.get(),
-                                   m_descriptorSetsInstance.get(),
-                                   m_vulkanSwapchainInstance.get(), m_vulkanDeviceInstance.get(),
-                                   m_vulkanCommandBufferInstance.get());
+try {
+    m_scene = std::make_unique<Scene>(m_vulkanPipelineInstance.get(),
+                                      m_descriptorSetsInstance.get(),
+                                      m_vulkanSwapchainInstance.get(), m_vulkanDeviceInstance.get(),
+                                      m_vulkanCommandBufferInstance.get());
+} catch (const std::exception& error) {
+    __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Scene initialization failed: %s", error.what());
+    return;
+}
 ```
 
-This excerpt illustrates two uses of `.get()`: a temporary argument for inspecting swapchain details and a borrowed dependency stored by `Scene`. Neither transfers ownership. `Scene` is created before the demo object so that `addObject` can take the completed `Renderable` by move. See [the object's construction](scene-and-components.md#the-active-renderable-path).
+This excerpt illustrates two uses of `.get()`: a temporary argument for inspecting swapchain details and a borrowed dependency stored by `Scene`. Neither transfers ownership. `Scene` is created before the demo object so that `addObject` can take the completed `Renderable` by move. If scene synchronization fails to initialize, the constructor destroys the successfully created synchronization handles before propagating the failure. `Renderer` logs the error, skips demo object construction, and leaves the existing contexts to its normal teardown. See [what Scene owns](scene-and-components.md#what-scene-owns) and [the object's construction](scene-and-components.md#the-active-renderable-path).
 
 ```mermaid
 sequenceDiagram
@@ -87,10 +91,18 @@ sequenceDiagram
     R->>P: create descriptor layouts and pool, then Pipeline
     R->>P: allocate per-image descriptor sets
     R->>C: allocate per-image primary buffers
-    R->>O: create Scene then Renderable and addObject
-    R-->>A: constructed renderer becomes g_renderer
-    E->>A: onMainLoop
-    A->>R: renderer starts native thread
+    R->>O: create Scene with slot and image synchronization
+    alt Scene construction succeeds
+        R->>O: create Renderable and addObject
+        R-->>A: constructed renderer becomes g_renderer
+        E->>A: onMainLoop
+        A->>R: renderer starts native thread
+    else Scene construction fails
+        Note over R,O: Any constructed scene synchronization handles are released.
+        R-->>A: log failure and return renderer without Scene
+        E->>A: onMainLoop
+        A->>R: renderer returns without starting a thread
+    end
 ```
 
 ### Instance, device, and queues
@@ -160,6 +172,7 @@ flowchart LR
     Descriptors["DescriptorSet"]
     Pipeline["Pipeline"]
     Scene["Scene"]
+    FrameSync["Slot fences and acquire semaphores, image render-finished semaphores"]
     Object["Renderable"]
     Encoder["CommandEncoder"]
     JNI -->|"allocates and deletes"| Engine
@@ -184,6 +197,8 @@ flowchart LR
     Renderer -->|"owns"| Scene
     Scene -.->|"borrows"| Pipeline
     Scene -.->|"borrows"| Commands
+    Scene -.->|"borrows and uses actual image count"| Swapchain
+    Scene -->|"owns"| FrameSync
     Scene -->|"owns"| Object
     Object -->|"owns"| Encoder
     Encoder -.->|"allocates secondary buffers from"| Pool
@@ -198,13 +213,13 @@ flowchart LR
 | Render targets | `Swapchain` owns `Msaa`, `DepthBuffer`, `Renderpass`, and `Framebuffer`. Framebuffers refer to those views and to the view of the selected swapchain image. | Attachment and framebuffer identity affects recordings and pipeline compatibility. Shared attachments have additional reuse constraints across images. |
 | Commands | `CommandBuffer` owns the pool and primary commands; `CommandEncoder` takes and frees secondary allocations from that pool. | The pool must outlive the allocations. Referencing primaries must not be submitted with invalid secondaries, and no buffer can be reset or freed while its use is pending. |
 | Descriptors, pipeline, and draw resources | `DescriptorSet` owns the pool and set layouts; `Pipeline` owns its layout, pipeline, and shader wrappers. Scene owns objects; objects own draw resources. | Sets reference buffers, image views, and samplers without owning them. Their resources and recorded bindings must remain valid for execution. See [Descriptors](descriptors-and-shaders.md). |
-| Frame synchronization objects | `Scene` creates and destroys the per-slot semaphores and fences. The one-shot fence is owned by `CommandBuffer`. | Only reuse a synchronization object once the relevant graphics, upload, or presentation contract permits it. Indexing and completion are detailed in [Frame Lifecycle](frame-lifecycle-and-synchronization.md#resource-indexing). |
+| Frame synchronization objects | `Scene` creates and destroys the acquire semaphore and graphics fence for each of two slots, plus one render-finished semaphore for each image of the current swapchain. The one-shot fence is owned by `CommandBuffer`. | Slot reuse relies on graphics completion. Reuse of a render-finished semaphore relies on the acquire dependency for the same image. Final presentation retirement requires its own proof before destroying these semaphores. |
 
 ### Teardown
 
 The normal surface callback deletes `Engine`; its destructor calls `Application::onCleanup`, which resets `g_renderer`. Within the renderer, stop and join happen before the device wait. A frame error may have already stopped the loop; otherwise it checks the stop flag between attempts. The frame fence and acquire calls request finite timeouts. The flag does not cancel an in-progress Vulkan call, and the device wait itself has no timeout.
 
-Source: [renderer.cpp, `Renderer::~Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L136-L153).
+Source: [renderer.cpp, `Renderer::~Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L146-L163).
 
 ```cpp
 ZenithVK::Graphics::Renderer::~Renderer() {
@@ -227,7 +242,7 @@ ZenithVK::Graphics::Renderer::~Renderer() {
 }
 ```
 
-[`Scene::~Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L83-L92) clears its live renderables before destroying its frame synchronization objects. Their secondary command buffers are released while the command pool exists. [`Swapchain::~Swapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L51-L62) explicitly resets MSAA, depth, render pass, and framebuffer wrappers in **that order**, then destroys its swapchain image views and the swapchain. This is the source order, not a proposed general destruction order. Finally, destroying the device wrapper and surface wrapper releases the logical device and Android surface resources before the instance is reset.
+[`Scene::~Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L111-L131) clears its live renderables before destroying the per-image and per-slot synchronization objects. Their secondary command buffers are released while the command pool exists. [`Swapchain::~Swapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L51-L62) explicitly resets MSAA, depth, render pass, and framebuffer wrappers in **that order**, then destroys its swapchain image views and the swapchain. This is the source order, not a proposed general destruction order. Finally, destroying the device wrapper and surface wrapper releases the logical device and Android surface resources before the instance is reset.
 
 ```mermaid
 sequenceDiagram
@@ -242,7 +257,7 @@ sequenceDiagram
     T-->>R: frame loop has exited
     R->>D: call vkDeviceWaitIdle if the function and device exist
     Note over R,D: A non-success result is logged. Presentation retirement needs its own guarantee.
-    R->>C: reset Scene, DescriptorSet, Pipeline, CommandBuffer
+    R->>C: reset Scene including slot and image synchronization, then the remaining graphics wrappers
     R->>S: reset Swapchain
     R->>D: reset Device then PhysicalDevice wrapper
     R->>S: reset Surface then Instance
@@ -265,7 +280,7 @@ Concrete wrappers and exclusive ownership make the successful path easy to trace
 
 - [Device negotiation and loader support](../TECHNICAL_AUDIT.md#7-device-negotiation-and-loader-support-are-incomplete): ABI and feature compatibility, including unsupported functions and a candidate device that cannot present.
 - [Android lifecycle, memory, and assets](../TECHNICAL_AUDIT.md#5-android-lifecycle-memory-and-assets): refcount imbalance on surface changes, blocking initialization/teardown, and cleanup gaps if raw resources are only partially initialized.
-- [Presentation semaphore reuse](../TECHNICAL_AUDIT.md#3-presentation-semaphore-reuse-relies-on-the-wrong-completion-guarantee): do not infer presentation completion from the renderer's device wait. [Technical debt](../TECHNICAL_AUDIT.md#7-technical-debt-and-architectural-direction) covers additional latent ownership and destructor contracts.
+- [Presentation retirement](../TECHNICAL_AUDIT.md#3-presentation-semaphore-reuse-relies-on-the-wrong-completion-guarantee): [per-image semaphore reuse](frame-lifecycle-and-synchronization.md#two-slots-and-independent-image-indices) uses the next acquire dependency. Shutdown may have no subsequent acquire for an image; the renderer's device wait provides no explicit presentation completion proof. [Technical debt](../TECHNICAL_AUDIT.md#7-technical-debt-and-architectural-direction) covers additional latent ownership and destructor contracts.
 
 Reading the source establishes the sequence and which return values are handled. Validating it on Android requires observing repeated surface creation/destruction and checking validation messages for resources used or released on failure and shutdown paths.
 

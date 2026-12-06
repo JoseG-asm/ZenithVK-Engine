@@ -64,7 +64,24 @@ ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
     // command encoders
     m_commandEncoders = std::make_unique<ComponentManager<CommandEncoder>>();
 
-    // create scene synchronization objects
+    if (!m_createSemaphore || !m_destroySemaphore || !m_createFence || !m_destroyFence) {
+        Util::CHECK_VK_RESULT(VK_ERROR_INITIALIZATION_FAILED, "Resolve scene synchronization entry points", []() {});
+    }
+
+    const u32 imageCount = m_vulkanSwapchain->GetSwapchainDetails().imageCount;
+    if (imageCount == 0) {
+        Util::CHECK_VK_RESULT(VK_ERROR_INITIALIZATION_FAILED, "Create frame synchronization (no swapchain images)", []() {});
+    }
+    m_renderFinishedSemaphores.resize(imageCount, VK_NULL_HANDLE);
+
+    const auto checkCreation = [this](VkResult result, const char* operation) {
+        if (result != VK_SUCCESS) {
+            destroyFrameSynchronization();
+            Util::CHECK_VK_RESULT(result, operation, []() {});
+        }
+    };
+
+    const VkDevice deviceHandle = m_vulkanDevice->GetDevice();
     VkSemaphoreCreateInfo semInfo{};
     semInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
 
@@ -72,22 +89,44 @@ ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
     fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
 
-    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-        m_createSemaphore(m_vulkanDevice->GetDevice(), &semInfo, nullptr, &m_imageAvailableSemaphores[i]);
-        m_createSemaphore(m_vulkanDevice->GetDevice(), &semInfo, nullptr, &m_renderFinishedSemaphores[i]);
-        m_createFence(m_vulkanDevice->GetDevice(), &fenceInfo, nullptr, &m_inFlightFences[i]);
+    for (int slot = 0; slot < MAX_FRAMES_IN_FLIGHT; ++slot) {
+        VkSemaphore imageAvailable = VK_NULL_HANDLE;
+        checkCreation(m_createSemaphore(deviceHandle, &semInfo, nullptr, &imageAvailable),
+                      "vkCreateSemaphore (image available)");
+        m_imageAvailableSemaphores[slot] = imageAvailable;
+
+        VkFence inFlightFence = VK_NULL_HANDLE;
+        checkCreation(m_createFence(deviceHandle, &fenceInfo, nullptr, &inFlightFence), "vkCreateFence (frame)");
+        m_inFlightFences[slot] = inFlightFence;
     }
 
+    for (VkSemaphore& renderFinished : m_renderFinishedSemaphores) {
+        VkSemaphore semaphore = VK_NULL_HANDLE;
+        checkCreation(m_createSemaphore(deviceHandle, &semInfo, nullptr, &semaphore),
+                      "vkCreateSemaphore (render finished)");
+        renderFinished = semaphore;
+    }
 }
 
 ZenithVK::Graphics::Scene::~Scene() {
     m_renderablesMap.clear();
+    destroyFrameSynchronization();
+}
 
-    // destroy sync objects
-    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-        m_destroySemaphore(m_vulkanDevice->GetDevice(), m_renderFinishedSemaphores[i], nullptr);
-        m_destroySemaphore(m_vulkanDevice->GetDevice(), m_imageAvailableSemaphores[i], nullptr);
-        m_destroyFence(m_vulkanDevice->GetDevice(), m_inFlightFences[i], nullptr);
+void ZenithVK::Graphics::Scene::destroyFrameSynchronization() noexcept {
+    const VkDevice deviceHandle = m_vulkanDevice->GetDevice();
+    for (VkSemaphore renderFinished : m_renderFinishedSemaphores) {
+        if (renderFinished != VK_NULL_HANDLE) {
+            m_destroySemaphore(deviceHandle, renderFinished, nullptr);
+        }
+    }
+    for (int slot = 0; slot < MAX_FRAMES_IN_FLIGHT; ++slot) {
+        if (m_imageAvailableSemaphores[slot] != VK_NULL_HANDLE) {
+            m_destroySemaphore(deviceHandle, m_imageAvailableSemaphores[slot], nullptr);
+        }
+        if (m_inFlightFences[slot] != VK_NULL_HANDLE) {
+            m_destroyFence(deviceHandle, m_inFlightFences[slot], nullptr);
+        }
     }
 }
 
@@ -279,6 +318,9 @@ VkResult ZenithVK::Graphics::Scene::drawScene() {
         }
         return acquireResult;
     }
+    if (imageIndex >= m_renderFinishedSemaphores.size()) {
+        return abortAcquiredFrame(VK_ERROR_INITIALIZATION_FAILED, "Select presentation semaphore", imageIndex);
+    }
 #if ZENITHVK_ENABLE_VULKAN_VALIDATION
     Util::logVkResult(acquireResult, "vkAcquireNextImageKHR", m_currentFrame, imageIndex);
 #endif
@@ -293,7 +335,8 @@ VkResult ZenithVK::Graphics::Scene::drawScene() {
     m_commandBuffers->begin(imageIndex, m_secondaryBuffersPerFrame, m_vulkanSwapchain);
     m_commandBuffers->end(imageIndex);
     const VkCommandBuffer commandBuffer = m_commandBuffers->GetCommandBuffer(imageIndex);
-    const VkSemaphore renderFinished = m_renderFinishedSemaphores[m_currentFrame];
+    // Waiting on this image's acquire semaphore orders the prior present wait before the next signal.
+    const VkSemaphore renderFinished = m_renderFinishedSemaphores[imageIndex];
 
     // Leave the slot fence untouched until the frame is ready to submit.
     const VkResult resetResult = m_resetFences(device, 1, &inFlightFence);

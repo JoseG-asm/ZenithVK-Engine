@@ -56,7 +56,7 @@ classDiagram
 
 ### Secondary recording
 
-After getting a valid image index, [`Scene::drawScene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L273-L294) calls `recordCommands(i)` for each object. `Renderable` delegates to its `CommandEncoder` and returns the secondary handle for the scratch list. The source records these encoders **sequentially on the render thread**. Secondary command buffers are compatible with other recording strategies, but their existence is not evidence of parallel recording in ZenithVK.
+After getting a valid image index, [`Scene::drawScene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L312-L336) calls `recordCommands(i)` for each object. `Renderable` delegates to its `CommandEncoder` and returns the secondary handle for the scratch list. The source records these encoders **sequentially on the render thread**. Secondary command buffers are compatible with other recording strategies, but their existence is not evidence of parallel recording in ZenithVK.
 
 In [`CommandEncoder::recordCommands`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L75-L127):
 
@@ -123,7 +123,7 @@ sequenceDiagram
         Note over C: The recorded list is not replaced.
     end
     S->>S: reset the fence for slot f successfully
-    S->>C: submit primary[i] with synchronization for slot f
+    S->>C: submit primary[i] with slot f fence, wait on imageAvailable[f], signal renderFinished[i]
     C-->>S: VkResult controls whether present is attempted
 ```
 

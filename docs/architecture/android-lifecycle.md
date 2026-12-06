@@ -51,7 +51,7 @@ override fun surfaceDestroyed(holder: SurfaceHolder) {
 }
 ```
 
-The Activity declares the native methods itself. The `Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_...` exports in [`native-lib.cpp`](../../app/src/main/cpp/native-lib.cpp#L10-L37) implement the surface callbacks, and [the JNI exports in `renderer.cpp`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L156-L168) implement the metrics. This is the name-based JNI boundary: renaming or moving the Kotlin class changes the class name encoded in those C++ symbols.
+The Activity declares the native methods itself. The `Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_...` exports in [`native-lib.cpp`](../../app/src/main/cpp/native-lib.cpp#L10-L37) implement the surface callbacks, and [the JNI exports in `renderer.cpp`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L166-L178) implement the metrics. This is the name-based JNI boundary: renaming or moving the Kotlin class changes the class name encoded in those C++ symbols.
 
 Walk through the native callbacks on the successful single-surface path:
 
@@ -88,10 +88,14 @@ sequenceDiagram
     alt g_windowInstance is non-null
         J->>E: new Engine and run
         E->>R: construct Renderer
-        R->>R: initialize Vulkan and build the demo scene
+        R->>R: initialize Vulkan and try to build the demo scene
         E->>R: renderer
-        R->>T: start std::thread
-        Note over UI,T: The frame loop is native. Construction above ran on main.
+        alt Scene construction succeeded
+            R->>T: start std::thread
+            Note over UI,T: The frame loop is native. Construction above ran on main.
+        else Scene construction failed
+            Note over R: The constructor logged the error. No thread starts.
+        end
     else g_windowInstance is null
         Note over J: No Engine is created.
     end
@@ -122,7 +126,7 @@ sequenceDiagram
 
 ### Thread and metrics boundary
 
-After constructing the renderer, [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L108-L134) creates the thread that runs `drawScene()` and calls `update()` after an accepted present request. The native `m_running` is the loop's atomic stop flag. The native destructor clears it before joining, and the render thread also clears it on exit. See [frame result handling](frame-lifecycle-and-synchronization.md#frame-result-handling) for retry and exit behavior. The Activity's separate `AtomicBoolean running` controls its metric polling coroutine and is set to `false` in `onDestroy`; it does not stop the C++ loop.
+After constructing the renderer and scene, [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L114-L144) creates the thread that runs `drawScene()` and calls `update()` after an accepted present request. If scene creation failed, this function returns without starting a thread. The native `m_running` is the loop's atomic stop flag. The native destructor clears it before joining, and the render thread also clears it on exit. See [frame result handling](frame-lifecycle-and-synchronization.md#frame-result-handling) for retry and exit behavior. The Activity's separate `AtomicBoolean running` controls its metric polling coroutine and is set to `false` in `onDestroy`; it does not stop the C++ loop.
 
 [`onPostCreate`](../../app/src/main/java/com/mcdev/zenithengine/ui/activities/ZenithBackendActivity.kt#L89-L112) polls `getCurrentFPS()` and `getCurrentFrameTime()` and then delays for 1,000 ms. It displays FPS only. The metric source is a CPU-side loop interval, explained in [Frame Lifecycle](frame-lifecycle-and-synchronization.md#what-the-frame-metrics-measure). The JNI getters read the plain native globals being written by the render thread. The two atomic flags are not synchronization for those floats.
 

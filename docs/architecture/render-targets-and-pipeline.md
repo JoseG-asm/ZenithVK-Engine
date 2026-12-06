@@ -8,14 +8,14 @@ The swapchain supplies the images Android can present. The renderer does not dra
 
 ### Swapchain selection
 
-[`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L32-L61) reads the native window dimensions and constructs a `customExtent`, but passes `nullptr` for that argument when constructing `Swapchain`. The active path thus uses the surface-derived extent, not the calculated `customExtent`.
+[`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L34-L63) reads the native window dimensions and constructs a `customExtent`, but passes `nullptr` for that argument when constructing `Swapchain`. The active path thus uses the surface-derived extent, not the calculated `customExtent`.
 
 [`Swapchain::createSwapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L64-L218) makes these decisions:
 
 1. Query surface capabilities, formats, and present modes. Capabilities describe what the WSI can accept, including image count limits, extent limits, transforms, and composite alpha modes. These queries are tied to the selected physical device and surface, not just the device in isolation.
 2. Prefer `VK_FORMAT_B8G8R8A8_SRGB` with `VK_COLOR_SPACE_SRGB_NONLINEAR_KHR`; otherwise choose `formats[0]`. Prefer `VK_PRESENT_MODE_MAILBOX_KHR`; fall back to `VK_PRESENT_MODE_FIFO_KHR`. FIFO queues requests in order; mailbox allows an older pending request to be replaced by a newer one. Graphics submissions and displayed frames can therefore have different rates.
 3. Use `currentExtent` when it is fixed. In the variable-extent branch the code takes `surfaceWindowExtent` from that same value and clamps it; it does not use the calculated native window dimensions. The current source thus clamps a sentinel when this branch is selected. If a non-null custom extent were passed, it would change `createInfo.imageExtent` without changing the later stored `chosenExtent`.
-4. Request one more image than the minimum, bounded by `maxImageCount` when the maximum is nonzero. After `vkCreateSwapchainKHR`, call `vkGetSwapchainImagesKHR` and use the returned count as `SwapchainDetails::imageCount`. The request and actual count are different quantities. For example, a minimum of two and an unbounded maximum yield a request for three images, but the engine bases its arrays on the returned count `N`. Neither quantity sets `MAX_FRAMES_IN_FLIGHT`.
+4. Request one more image than the minimum, bounded by `maxImageCount` when the maximum is nonzero. After `vkCreateSwapchainKHR`, call `vkGetSwapchainImagesKHR` and use the returned count as `SwapchainDetails::imageCount`. The request and actual count are different quantities. For example, a minimum of two and an unbounded maximum yield a request for three images, but the engine bases its arrays, including [presentation wait semaphores](frame-lifecycle-and-synchronization.md#resource-indexing), on the returned count `N`. Neither quantity sets `MAX_FRAMES_IN_FLIGHT`.
 5. Use concurrent sharing if the graphics and present queue families differ, otherwise use exclusive sharing. Choose the first supported composite alpha candidate from the list; select identity for `preTransform` without testing it against the supported transforms. Set `oldSwapchain = VK_NULL_HANDLE`. This is the initial creation path; there is no connected recreation path.
 
 Source: [swapchain.cpp, requested image count](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L141-L145).
@@ -131,7 +131,7 @@ Follow one draw, assuming the resources and synchronization are valid:
 
 1. **Fetch, transform, and assemble.** The `vkCmdDraw` recorded by the encoder takes `vertexCount = 4`, `instanceCount = 1`, and zero for `firstVertex` and `firstInstance`. The vertex shader transforms each position to clip space and passes through the UV. The strip forms triangles `(0, 1, 2)` and `(2, 1, 3)`, sharing an edge. Vulkan clips and applies the viewport; [the worked vertex example](transforms-and-camera.md#worked-vertex-example) calculates the coordinates for vertex 0.
 2. **Cover and shade.** Rasterization determines which samples of the framebuffer the triangles cover. The fragment shader uses the interpolated UV to [sample the texture](descriptors-and-shaders.md#texture-sampling). The depth test and write decide what contributes to the multisampled color attachment. Samples not overwritten by the draw retain the pass's white clear value.
-3. **Resolve and present.** The subpass resolves the multisampled color to attachment 2, then the render pass leaves the result in `PRESENT_SRC_KHR`. The present request selects that same `i` and waits on the graphics semaphore; see [the frame timeline](frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
+3. **Resolve and present.** The subpass resolves the multisampled color to attachment 2, then the render pass leaves the result in `PRESENT_SRC_KHR`. The present request selects that same `i` and waits on `renderFinished[i]`; see [the frame timeline](frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
 
 ```mermaid
 flowchart LR

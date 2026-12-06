@@ -16,7 +16,7 @@ These standards apply to first-party C++ code. Required conventions govern new a
 ### Architecture and ownership
 
 - Preserve the active JNI → `Engine` → `Application` → `Renderer` → `Scene`/`Renderable` path and the existing subsystem boundaries unless the developer approves a change. Extend concrete wrappers and compose them at the existing owner. Treat alternative or experimental paths as local implementations; adopting one as the default requires an architectural decision.
-- Use `std::unique_ptr` for exclusive dynamically allocated ownership. Use pointers or references for borrowed contexts such as `Device` and `Swapchain`, and keep the owner alive for the duration of the borrow. Make ownership transfers explicit, as in `m_scene->addObject({"cube", std::move(object)});` in [renderer.cpp](../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L92-L101).
+- Use `std::unique_ptr` for exclusive dynamically allocated ownership. Use pointers or references for borrowed contexts such as `Device` and `Swapchain`, and keep the owner alive for the duration of the borrow. Make ownership transfers explicit, as in `m_scene->addObject({"cube", std::move(object)});` in [renderer.cpp](../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L98-L107).
 - Pair resource acquisition with cleanup, including when a later step fails during construction. Make copy and move behavior explicit for owners of raw Vulkan handles. Stop and join the render thread before tearing down the objects it uses. Wait for the relevant GPU work before destroying the resources it uses.
 
 ### Vulkan contracts
@@ -31,7 +31,7 @@ These standards apply to first-party C++ code. Required conventions govern new a
 
 - Adopt modern language and library features, including C++26 features new to this repository, when they clarify a contract, simplify ownership or control flow, or improve performance. Check support in both the compiler and standard library of the pinned Android NDK.
 - Use `auto` where the initializer makes the type clear or the exact type is incidental, such as iterators and lambdas. Keep types explicit at Vulkan and JNI boundaries and where width or conversion matters.
-- Use templates, concepts, and `constexpr` when they express a real compile-time contract. Explicit instantiation in the `.cpp`, as in [Scene](../app/src/main/cpp/src/zenith/core/components/scene.cpp#L197-L251), is an option when the supported type set is deliberately closed. Keep the abstraction proportional to the problem.
+- Use templates, concepts, and `constexpr` when they express a real compile-time contract. Explicit instantiation in the `.cpp`, as in [Scene](../app/src/main/cpp/src/zenith/core/components/scene.cpp#L236-L290), is an option when the supported type set is deliberately closed. Keep the abstraction proportional to the problem.
 
 ### Android rendering performance
 
