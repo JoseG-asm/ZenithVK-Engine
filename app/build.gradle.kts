@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    ndkVersion = "29.0.14206865"
+    ndkVersion = "30.0.16248370"
     namespace = "com.mcdev.zenithengine"
     compileSdk {
         version = release(36)
