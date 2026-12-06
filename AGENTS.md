@@ -34,3 +34,23 @@
 
 - Gradle packages the checked-in SPIR-V as-is. Preserve the manual workflow: the developer runs `.\compile.bat` from `app/src/main/assets/shaders` to regenerate `triangle.vert.spv` and `triangle.frag.spv`. The script uses `C:\VulkanSDK\1.4.328.1\Bin\glslc.exe` and pauses after compilation. Whenever shaders change, remind the developer to run the script before building and include the updated `.spv` with the GLSL changes.
 - `ZenithApplication` copies selected shaders and textures into `filesDir` by basename; native code opens literal paths under `/data/data/com.mcdev.zenithengine/files/`. Update both sides when changing which assets the renderer loads.
+
+## Documentation Maintenance
+
+- Treat architectural documentation as part of the codebase. Read the relevant chapters in the [architecture index](docs/README.md) before modifying a subsystem.
+- When implementation changes, update the affected documentation, Mermaid diagrams, source links and code excerpts, architectural contracts, and mathematical explanations. Maintain the existing technical depth and educational quality.
+- Keep the [technical audit](docs/TECHNICAL_AUDIT.md) as a historical baseline. Track the resolution of findings and the supporting validation separately in the [development state](docs/DEVELOPMENT_STATE.md).
+- Include documentation consistency in the completion criteria for every relevant implementation task. Verify that the affected explanations, diagrams, and code references agree with the final implementation.
+
+## Context Management and Recovery
+
+- Never rely exclusively on conversational memory. Whenever possible, save a recoverable checkpoint in the [development state](docs/DEVELOPMENT_STATE.md) before nearing the context window limit.
+- After automatic context compaction or when starting a new session, re-read [AGENTS.md](AGENTS.md), the [C++ coding standards](docs/CODING_STANDARDS.md), the [development state](docs/DEVELOPMENT_STATE.md), and the relevant [architecture chapters](docs/README.md). A compacted conversation summary may omit technical details.
+- Inspect the current working tree and existing implementation before resuming work. Recover the objective, approved scope, completed work, pending tasks, architectural decisions, constraints, and validation status.
+- Do not repeat completed work or silently change previously approved decisions. Investigate and report discrepancies between persistent documentation and the implementation.
+
+## Persistent Development State
+
+- Use [docs/DEVELOPMENT_STATE.md](docs/DEVELOPMENT_STATE.md) as the operational source of truth for development continuity. Keep it concise and factual, and update it after every meaningful task or milestone.
+- Record the current phase, completed milestones, objective and approved scope, pending tasks, architectural decisions, known blockers and unresolved audit findings, validation status, and the next recommended action.
+- Distinguish developer-confirmed results from agent observations. Do not claim successful builds, runtime validation, or Git commits without evidence. The developer retains exclusive control over Git commits, pushes, merges, builds, and runtime testing.
