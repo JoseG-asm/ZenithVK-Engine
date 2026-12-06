@@ -38,7 +38,7 @@ if (host_visible) {
 }
 ```
 
-[`Swapchain::createImage`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L247-L299) repeats the same type-selection scheme for images. It creates a 2D image with the supplied extent, format, samples and usage, sets depth/levels/array layers to one, uses exclusive sharing and `UNDEFINED` initial layout, queries memory requirements, allocates, and binds at offset zero. The name of the helper does not imply that `Swapchain` owns every image it creates; it returns image and memory handles by reference to the texture or render target owner.
+[`Swapchain::createImage`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L245-L297) repeats the same type-selection scheme for images. It creates a 2D image with the supplied extent, format, samples and usage, sets depth/levels/array layers to one, uses exclusive sharing and `UNDEFINED` initial layout, queries memory requirements, allocates, and binds at offset zero. The name of the helper does not imply that `Swapchain` owns every image it creates; it returns image and memory handles by reference to the texture or render target owner.
 
 ```mermaid
 flowchart TD
@@ -138,7 +138,7 @@ Each helper begins and ends its **own** one-shot command:
 | Buffer-to-image copy | `vkCmdCopyBufferToImage` with offset zero, row length and image height zero for tightly packed data, the color subresource, and extent covering the decoded image. | Transfers the staged pixels into the image in its device layout. |
 | `TRANSFER_DST_OPTIMAL` → `SHADER_READ_ONLY_OPTIMAL` | `VkImageMemoryBarrier`, `TRANSFER` → `FRAGMENT_SHADER`, `TRANSFER_WRITE` → `SHADER_READ`. | Makes the transfer writes available to fragment sampling and sets the layout described by the texture descriptor. |
 
-The barriers and copy region are in [`Swapchain::transitionImageLayout` and `copyBufferToImage`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L301-L406). A successful sequence includes three host waits. The staging buffer is reset afterward. The loader then creates a view and writes the texture set, as shown in [Descriptors](descriptors-and-shaders.md#writing-descriptors). Counting the depth transition and vertex upload, the demo calls the synchronous one-shot path five times before the render thread starts.
+The barriers and copy region are in [`Swapchain::transitionImageLayout` and `copyBufferToImage`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L299-L404). A successful sequence includes three host waits. The staging buffer is reset afterward. The loader then creates a view and writes the texture set, as shown in [Descriptors](descriptors-and-shaders.md#writing-descriptors). Counting the depth transition and vertex upload, the demo calls the synchronous one-shot path five times before the render thread starts.
 
 ```mermaid
 sequenceDiagram

@@ -10,7 +10,7 @@ The swapchain supplies the images Android can present. The renderer does not dra
 
 [`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L32-L61) reads the native window dimensions and constructs a `customExtent`, but passes `nullptr` for that argument when constructing `Swapchain`. The active path thus uses the surface-derived extent, not the calculated `customExtent`.
 
-[`Swapchain::createSwapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L66-L220) makes these decisions:
+[`Swapchain::createSwapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L64-L218) makes these decisions:
 
 1. Query surface capabilities, formats, and present modes. Capabilities describe what the WSI can accept, including image count limits, extent limits, transforms, and composite alpha modes. These queries are tied to the selected physical device and surface, not just the device in isolation.
 2. Prefer `VK_FORMAT_B8G8R8A8_SRGB` with `VK_COLOR_SPACE_SRGB_NONLINEAR_KHR`; otherwise choose `formats[0]`. Prefer `VK_PRESENT_MODE_MAILBOX_KHR`; fall back to `VK_PRESENT_MODE_FIFO_KHR`. FIFO queues requests in order; mailbox allows an older pending request to be replaced by a newer one. Graphics submissions and displayed frames can therefore have different rates.
@@ -18,7 +18,7 @@ The swapchain supplies the images Android can present. The renderer does not dra
 4. Request one more image than the minimum, bounded by `maxImageCount` when the maximum is nonzero. After `vkCreateSwapchainKHR`, call `vkGetSwapchainImagesKHR` and use the returned count as `SwapchainDetails::imageCount`. The request and actual count are different quantities. For example, a minimum of two and an unbounded maximum yield a request for three images, but the engine bases its arrays on the returned count `N`. Neither quantity sets `MAX_FRAMES_IN_FLIGHT`.
 5. Use concurrent sharing if the graphics and present queue families differ, otherwise use exclusive sharing. Choose the first supported composite alpha candidate from the list; select identity for `preTransform` without testing it against the supported transforms. Set `oldSwapchain = VK_NULL_HANDLE`. This is the initial creation path; there is no connected recreation path.
 
-Source: [swapchain.cpp, requested image count](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L143-L147).
+Source: [swapchain.cpp, requested image count](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L141-L145).
 
 ```cpp
 uint32_t imageCount = m_swapchain_info.capabilities.minImageCount + 1;
@@ -28,7 +28,7 @@ if (m_swapchain_info.capabilities.maxImageCount > 0 &&
 }
 ```
 
-Source: [swapchain.cpp, retrieve the actual swapchain images](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L208-L220).
+Source: [swapchain.cpp, retrieve the actual swapchain images](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L206-L218).
 
 ```cpp
 uint32_t actualImageCount = 0;
@@ -46,7 +46,7 @@ m_swapchain_details.format = chosenFormat;
 m_swapchain_details.present_mode = chosenPresent;
 ```
 
-The retrieval calls have a count query followed by a fill call. This path does not check `r`; the rest of the renderer assumes that the resulting image list and metadata are valid. [`createImageViews`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L224-L243) creates a 2D color view for each swapchain image. The view describes how the image is used by graphics; it is not a copy of the image. The swapchain supplies the `VkImage` handles, while the wrapper owns the views it creates.
+The retrieval calls have a count query followed by a fill call. This path does not check `r`; the rest of the renderer assumes that the resulting image list and metadata are valid. [`createImageViews`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L222-L241) creates a 2D color view for each swapchain image. The view describes how the image is used by graphics; it is not a copy of the image. The swapchain supplies the `VkImage` handles, while the wrapper owns the views it creates.
 
 ```mermaid
 flowchart TD
@@ -170,7 +170,7 @@ The fixed pipeline and render pass keep the demo's recorded command stream stabl
 ## Known Issues and Validation
 
 - [Audit finding 6](../TECHNICAL_AUDIT.md#6-the-1-msaa-fallback-still-resolves-a-single-sampled-image) covers the 1× branch still requesting resolve and the format/usage-specific sample count checks. The normal multisampled path and the fallback are not interchangeable.
-- [Audit finding 8](../TECHNICAL_AUDIT.md#8-surface-setup-assumes-dimensions-and-transforms-that-may-not-apply) covers empty or failed queries, the variable-extent branch, and the transform assumption. [Finding 4](../TECHNICAL_AUDIT.md#4-acquire-submit-and-present-lack-failure-propagation-and-recovery) covers missing recreation.
+- [Audit finding 8](../TECHNICAL_AUDIT.md#8-surface-setup-assumes-dimensions-and-transforms-that-may-not-apply) covers empty or failed queries, the variable-extent branch, and the transform assumption. The frame loop now stops on an out-of-date swapchain or lost surface; [in-place recreation](../TECHNICAL_AUDIT.md#4-acquire-submit-and-present-lack-failure-propagation-and-recovery) remains pending. See [frame result handling](frame-lifecycle-and-synchronization.md#frame-result-handling).
 - The [mobile GPU hypotheses](../TECHNICAL_AUDIT.md#6-mobile-gpu-performance-static-facts-and-hypotheses) require device checks for shared attachment overlap, tile stores, and sample shading cost. The source-level `STORE` on multisampled color and the memory flags alone do not quantify bandwidth or prove a hazard.
 
 ## Future Considerations

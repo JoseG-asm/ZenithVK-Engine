@@ -27,7 +27,7 @@ ZenithVK::Graphics::Renderer::Renderer(ANativeWindow *window) : m_running(false)
     m_deviceWaitIdle = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDeviceWaitIdle>(
             "vkDeviceWaitIdle");
 
-    m_vulkanInstance = std::make_unique<Graphics::Instance>(false);
+    m_vulkanInstance = std::make_unique<Graphics::Instance>(ZENITHVK_ENABLE_VULKAN_VALIDATION != 0);
 
     // real metrics
     u32 width  = ANativeWindow_getWidth(window);
@@ -110,7 +110,15 @@ void ZenithVK::Graphics::Renderer::renderer() {
     m_running.store(true);
     m_renderThread = std::thread([this] {
         while (m_running.load()) {
-            m_scene->drawScene();
+            const VkResult frameResult = m_scene->drawScene();
+            if (frameResult == VK_TIMEOUT || frameResult == VK_NOT_READY) {
+                continue;
+            }
+            if (frameResult != VK_SUCCESS && frameResult != VK_SUBOPTIMAL_KHR) {
+                __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Render loop stopped after a frame failure");
+                break;
+            }
+
             m_scene->update(m_scene->GetDeltaDeviation(), [] (float deltaTime, Scene* scene) {
                 scene->GetObject("cube")->GetTransform()->rotate({0.0f, deltaTime * glm::radians(45.0f), 0.0f});
             });
@@ -121,6 +129,7 @@ void ZenithVK::Graphics::Renderer::renderer() {
             g_fps = m_fps;
             g_frameTime = m_scene->GetDeltaDeviation();
         }
+        m_running.store(false);
     });
 }
 
@@ -128,8 +137,8 @@ ZenithVK::Graphics::Renderer::~Renderer() {
     m_running.store(false);
     if (m_renderThread.joinable()) m_renderThread.join();
 
-    if (m_vulkanDeviceInstance) {
-        if (m_deviceWaitIdle) m_deviceWaitIdle(m_vulkanDeviceInstance->GetDevice());
+    if (m_vulkanDeviceInstance && m_deviceWaitIdle) {
+        Util::logVkResult(m_deviceWaitIdle(m_vulkanDeviceInstance->GetDevice()), "vkDeviceWaitIdle (renderer teardown)");
     }
 
     m_scene.reset();

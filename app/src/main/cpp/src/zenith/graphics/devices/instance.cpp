@@ -2,21 +2,60 @@
 #include "graphics/driver.h"
 #include "graphics/util.h"
 
-ZenithVK::Graphics::Instance::Instance(bool enableVulkanValidationLayers)
-        : m_enableVulkanValidationLayers(enableVulkanValidationLayers) {
-    createInstance();
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <vector>
 
-    // retrieve debug ext functions
-    m_destroyDebugUtilsMessengerEXT = (PFN_vkDestroyDebugUtilsMessengerEXT) Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(
-            m_vulkanInstance, "vkDestroyDebugUtilsMessengerEXT");
-    m_createDebugUtilsMessengerEXT = (PFN_vkCreateDebugUtilsMessengerEXT) Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(
-            m_vulkanInstance, "vkCreateDebugUtilsMessengerEXT");
+namespace {
+    constexpr const char* VALIDATION_LAYER = "VK_LAYER_KHRONOS_validation";
+    constexpr std::array REQUIRED_INSTANCE_EXTENSIONS{
+            VK_KHR_ANDROID_SURFACE_EXTENSION_NAME,
+            VK_KHR_SURFACE_EXTENSION_NAME
+    };
 
-    setupDebugMessenger();
+    template<typename Property, typename Enumerate>
+    std::vector<Property> enumerateProperties(const char* operation, Enumerate enumerate) {
+        constexpr int MAX_ENUMERATION_ATTEMPTS = 3;
+        for (int attempt = 0; attempt < MAX_ENUMERATION_ATTEMPTS; ++attempt) {
+            uint32_t count = 0;
+            VkResult result = enumerate(&count, nullptr);
+            if (result != VK_SUCCESS || count == 0) {
+                ZenithVK::Graphics::Util::logVkResult(result, operation);
+                return {};
+            }
+
+            std::vector<Property> properties(count);
+            result = enumerate(&count, properties.data());
+            if (result == VK_INCOMPLETE) {
+                continue;
+            }
+            if (result != VK_SUCCESS) {
+                ZenithVK::Graphics::Util::logVkResult(result, operation);
+                return {};
+            }
+
+            properties.resize(count);
+            return properties;
+        }
+
+        ZenithVK::Graphics::Util::logVkResult(VK_INCOMPLETE, operation);
+        return {};
+    }
+
+    bool hasExtension(const std::vector<VkExtensionProperties>& extensions, const char* name) {
+        return std::ranges::any_of(extensions, [name](const VkExtensionProperties& extension) {
+            return std::strcmp(extension.extensionName, name) == 0;
+        });
+    }
+}
+
+ZenithVK::Graphics::Instance::Instance(bool requestValidation) {
+    createInstance(requestValidation);
 }
 
 ZenithVK::Graphics::Instance::~Instance() {
-    if (m_enableVulkanValidationLayers) {
+    if (m_debugMessenger != VK_NULL_HANDLE) {
         m_destroyDebugUtilsMessengerEXT(m_vulkanInstance, m_debugMessenger, nullptr);
     }
 
@@ -34,90 +73,49 @@ VkBool32 ZenithVK::Graphics::Instance::DebugCallback::debugCallback(
         const VkDebugUtilsMessengerCallbackDataEXT *pCallbackData,
         void *pUserData) {
 
-    const char *typeString = "UNKNOWN_TYPE";
-    const char *severityString = "UNKNOWN_SEVERITY";
-    android_LogPriority priority = ANDROID_LOG_UNKNOWN;
-
-    if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT) {
-        severityString = "VERBOSE";
-        priority = ANDROID_LOG_DEBUG;
-    } else if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT) {
-        severityString = "INFO";
-        priority = ANDROID_LOG_INFO;
-    } else if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
-        severityString = "WARNING";
-        priority = ANDROID_LOG_WARN;
-    } else if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
-        severityString = "ERROR";
+    android_LogPriority priority = ANDROID_LOG_INFO;
+    if (messageSeverity == VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
         priority = ANDROID_LOG_ERROR;
+    } else if (messageSeverity == VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
+        priority = ANDROID_LOG_WARN;
     }
 
-    if (messageType & VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT) {
-        typeString = "GENERAL";
-    }
-    if (messageType & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT) {
-        typeString = "VALIDATION";
-    }
+    const char* type = "GENERAL";
     if (messageType & VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT) {
-        typeString = "PERFORMANCE";
+        type = "PERFORMANCE";
+    } else if (messageType & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT) {
+        type = "VALIDATION";
     }
 
     __android_log_print(priority,
-                        "ZenithVK",
-                        "[%s][%s] ID: %s (%i) \nMessage: %s\nObject: %p\n",
-                        typeString,
-                        severityString,
-                        pCallbackData->pMessageIdName,
+                        Util::VULKAN_LOG_TAG,
+                        "[%s] %s (%d): %s",
+                        type,
+                        pCallbackData->pMessageIdName ? pCallbackData->pMessageIdName : "no message ID",
                         pCallbackData->messageIdNumber,
-                        pCallbackData->pMessage,
-                        pCallbackData->pObjects
-    );
+                        pCallbackData->pMessage ? pCallbackData->pMessage : "no message");
 
     return VK_FALSE;
 }
 
-const auto populateDebugMessengerCreateInfo = [](
-        VkDebugUtilsMessengerCreateInfoEXT &createInfo) -> void {
-    createInfo = {};
-    createInfo.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
-    createInfo.messageSeverity =
-            VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT |
-            VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT |
-            VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
-            VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
-
-    createInfo.messageType =
-            VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
-            VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
-            VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
-
-    createInfo.pfnUserCallback = ZenithVK::Graphics::Instance::DebugCallback::debugCallback;
-};
-
 bool ZenithVK::Graphics::Instance::checkValidationLayerSupport() {
-    uint32_t layerCount;
-    Driver::GetDriver().m_globalFunctions.g_enumerateInstanceLayerProperties(&layerCount, nullptr);
-
-    std::vector<VkLayerProperties> availableLayers(layerCount);
-    Driver::GetDriver().m_globalFunctions.g_enumerateInstanceLayerProperties(&layerCount,
-                                                                             availableLayers.data());
-
-    auto it_layer = std::find_if(availableLayers.begin(), availableLayers.end(),
-                                 [&](VkLayerProperties layer) {
-                                     return strcmp(m_validationLayers[0], layer.layerName) == 0;
-                                 });
-
-    return (it_layer != availableLayers.end());
-}
-
-void ZenithVK::Graphics::Instance::createInstance() {
-    if (m_enableVulkanValidationLayers && !checkValidationLayerSupport()) {
-        throw std::runtime_error("validation layers requested, but not available!");
+    const auto enumerateLayers = Driver::GetDriver().m_globalFunctions.g_enumerateInstanceLayerProperties;
+    if (!enumerateLayers) {
+        return false;
     }
 
+    const auto layers = enumerateProperties<VkLayerProperties>("vkEnumerateInstanceLayerProperties",
+                                                                enumerateLayers);
+    return std::ranges::any_of(layers, [](const VkLayerProperties& layer) {
+        return std::strcmp(layer.layerName, VALIDATION_LAYER) == 0;
+    });
+}
+
+void ZenithVK::Graphics::Instance::createInstance(bool requestValidation) {
+    auto& driver = Driver::GetDriver();
     /* get max version supported by device */
     u32 apiVersion = 0;
-    Driver::GetDriver().m_globalFunctions.g_enumerateInstanceVersion(&apiVersion);
+    driver.m_globalFunctions.g_enumerateInstanceVersion(&apiVersion);
 
     VkApplicationInfo appInfo{};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -131,37 +129,129 @@ void ZenithVK::Graphics::Instance::createInstance() {
     createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     createInfo.pApplicationInfo = &appInfo;
 
-    if (m_enableVulkanValidationLayers) {
-        m_instanceExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-    }
-
-    createInfo.enabledExtensionCount = static_cast<u32>(m_instanceExtensions.size());
-    createInfo.ppEnabledExtensionNames = m_instanceExtensions.data();
-
-
+    std::vector<const char*> extensions(REQUIRED_INSTANCE_EXTENSIONS.begin(), REQUIRED_INSTANCE_EXTENSIONS.end());
+    bool validationLayerEnabled = requestValidation && checkValidationLayerSupport();
+    bool debugUtilsEnabled = false;
+    const char* synchronizationExtension = nullptr;
     VkDebugUtilsMessengerCreateInfoEXT debugCreateInfo{};
-    if (m_enableVulkanValidationLayers && checkValidationLayerSupport()) {
-        populateDebugMessengerCreateInfo(debugCreateInfo);
-        createInfo.enabledLayerCount = static_cast<uint32_t>(m_validationLayers.size());
-        createInfo.ppEnabledLayerNames = m_validationLayers.data();
-        createInfo.pNext = (VkDebugUtilsMessengerCreateInfoEXT *) &debugCreateInfo;
+    const VkBool32 enableSynchronizationValidation = VK_TRUE;
+    const VkLayerSettingEXT synchronizationSetting{
+            VALIDATION_LAYER, "validate_sync", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1,
+            &enableSynchronizationValidation
+    };
+    VkLayerSettingsCreateInfoEXT layerSettings{};
+    const VkValidationFeatureEnableEXT synchronizationFeature =
+            VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
+    VkValidationFeaturesEXT validationFeatures{};
 
-    } else {
-        // validation layers not supported
-        createInfo.enabledLayerCount = 0;
+    if (validationLayerEnabled) {
+        createInfo.enabledLayerCount = 1;
+        createInfo.ppEnabledLayerNames = &VALIDATION_LAYER;
+
+        const auto enumerateExtensions = driver.GetProcAddr<PFN_vkEnumerateInstanceExtensionProperties>(
+                "vkEnumerateInstanceExtensionProperties");
+        if (enumerateExtensions) {
+            const auto globalExtensions = enumerateProperties<VkExtensionProperties>(
+                    "vkEnumerateInstanceExtensionProperties",
+                    [enumerateExtensions](uint32_t* count, VkExtensionProperties* properties) {
+                        return enumerateExtensions(nullptr, count, properties);
+                    });
+            const auto layerExtensions = enumerateProperties<VkExtensionProperties>(
+                    "vkEnumerateInstanceExtensionProperties (validation layer)",
+                    [enumerateExtensions](uint32_t* count, VkExtensionProperties* properties) {
+                        return enumerateExtensions(VALIDATION_LAYER, count, properties);
+                    });
+
+            debugUtilsEnabled = hasExtension(globalExtensions, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) ||
+                                hasExtension(layerExtensions, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+            if (debugUtilsEnabled) {
+                extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+                debugCreateInfo.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+                debugCreateInfo.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT |
+                                                  VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+                                                  VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+                debugCreateInfo.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+                                              VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                                              VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+                debugCreateInfo.pfnUserCallback = DebugCallback::debugCallback;
+                createInfo.pNext = &debugCreateInfo;
+            }
+
+            if (hasExtension(layerExtensions, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME)) {
+                synchronizationExtension = VK_EXT_LAYER_SETTINGS_EXTENSION_NAME;
+                layerSettings.sType = VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT;
+                layerSettings.pNext = createInfo.pNext;
+                layerSettings.settingCount = 1;
+                layerSettings.pSettings = &synchronizationSetting;
+                createInfo.pNext = &layerSettings;
+            } else if (hasExtension(layerExtensions, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME)) {
+                synchronizationExtension = VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME;
+                validationFeatures.sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT;
+                validationFeatures.pNext = createInfo.pNext;
+                validationFeatures.enabledValidationFeatureCount = 1;
+                validationFeatures.pEnabledValidationFeatures = &synchronizationFeature;
+                createInfo.pNext = &validationFeatures;
+            }
+            if (synchronizationExtension) {
+                extensions.push_back(synchronizationExtension);
+            }
+        }
     }
 
-    VkResult ret = Driver::GetDriver().m_globalFunctions.g_createInstance(&createInfo, nullptr,
-                                                                          &m_vulkanInstance);
-    Util::CHECK_VK_RESULT(ret, "instance", []() {});
+    createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+    createInfo.ppEnabledExtensionNames = extensions.data();
+    const auto create = driver.m_globalFunctions.g_createInstance;
+    VkResult result = create(&createInfo, nullptr, &m_vulkanInstance);
+    if (validationLayerEnabled && (result == VK_ERROR_LAYER_NOT_PRESENT || result == VK_ERROR_EXTENSION_NOT_PRESENT)) {
+        // Optional diagnostics must not prevent instance creation if a layer or extension became unavailable.
+        Util::logVkResult(result, "vkCreateInstance (with validation); retrying with required extensions only");
+        validationLayerEnabled = false;
+        debugUtilsEnabled = false;
+        synchronizationExtension = nullptr;
+        createInfo.pNext = nullptr;
+        createInfo.enabledLayerCount = 0;
+        createInfo.ppEnabledLayerNames = nullptr;
+        createInfo.enabledExtensionCount = static_cast<uint32_t>(REQUIRED_INSTANCE_EXTENSIONS.size());
+        createInfo.ppEnabledExtensionNames = REQUIRED_INSTANCE_EXTENSIONS.data();
+        result = create(&createInfo, nullptr, &m_vulkanInstance);
+    }
+    Util::CHECK_VK_RESULT(result, "vkCreateInstance", []() {});
 
+    if (debugUtilsEnabled) {
+        setupDebugMessenger(debugCreateInfo);
+    }
+    if (requestValidation) {
+        const int priority = synchronizationExtension && m_debugMessenger != VK_NULL_HANDLE
+                             ? ANDROID_LOG_INFO : ANDROID_LOG_WARN;
+        __android_log_print(priority, Util::VULKAN_LOG_TAG,
+                            "Vulkan debug validation requested: layer=%s, sync settings=%s, debug messenger=%s",
+                            validationLayerEnabled ? VALIDATION_LAYER : "unavailable",
+                            synchronizationExtension ? synchronizationExtension : "not configured",
+                            m_debugMessenger != VK_NULL_HANDLE ? "active" : "unavailable");
+    }
 }
 
-void ZenithVK::Graphics::Instance::setupDebugMessenger() {
-    if (!m_enableVulkanValidationLayers) return;
+void ZenithVK::Graphics::Instance::setupDebugMessenger(const VkDebugUtilsMessengerCreateInfoEXT& createInfo) noexcept {
+    const auto getProcAddr = Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr;
+    if (!getProcAddr) {
+        return;
+    }
 
-    VkDebugUtilsMessengerCreateInfoEXT createInfo{};
-    populateDebugMessengerCreateInfo(createInfo);
+    const auto create = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
+            getProcAddr(m_vulkanInstance, "vkCreateDebugUtilsMessengerEXT"));
+    const auto destroy = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+            getProcAddr(m_vulkanInstance, "vkDestroyDebugUtilsMessengerEXT"));
+    if (!create || !destroy) {
+        return;
+    }
 
-    Util::CHECK_VK_RESULT(m_createDebugUtilsMessengerEXT(m_vulkanInstance, &createInfo, nullptr,&m_debugMessenger),"debug messenger", []() {});
+    VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+    const VkResult result = create(m_vulkanInstance, &createInfo, nullptr, &messenger);
+    if (result != VK_SUCCESS) {
+        Util::logVkResult(result, "vkCreateDebugUtilsMessengerEXT");
+        return;
+    }
+
+    m_debugMessenger = messenger;
+    m_destroyDebugUtilsMessengerEXT = destroy;
 }

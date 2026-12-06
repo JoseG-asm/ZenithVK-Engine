@@ -34,7 +34,7 @@ namespace ZenithVK::Graphics {
 
         void computeDeltaDeviation();
 
-        void drawScene();
+        [[nodiscard]] VkResult drawScene();
 
         void addObject(std::pair<std::string, std::unique_ptr<Renderable>> renderable);
 
@@ -56,6 +56,8 @@ namespace ZenithVK::Graphics {
         }
 
     private:
+        VkResult abortAcquiredFrame(VkResult result, const char* operation, u32 imageIndex);
+
         // contexts
         Device* m_vulkanDevice;
         Swapchain* m_vulkanSwapchain;
@@ -104,7 +106,7 @@ namespace ZenithVK::Graphics {
         PFN_vkCreateFence m_createFence = nullptr;
         PFN_vkDestroyFence m_destroyFence = nullptr;
         PFN_vkResetFences m_resetFences = nullptr;
-        PFN_vkDeviceWaitIdle m_deviceWaitIdle = nullptr;
+        PFN_vkWaitForFences m_waitForFences = nullptr;
 
     };
 }

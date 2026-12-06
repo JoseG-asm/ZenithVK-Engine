@@ -31,7 +31,7 @@ These standards apply to first-party C++ code. Required conventions govern new a
 
 - Adopt modern language and library features, including C++26 features new to this repository, when they clarify a contract, simplify ownership or control flow, or improve performance. Check support in both the compiler and standard library of the pinned Android NDK.
 - Use `auto` where the initializer makes the type clear or the exact type is incidental, such as iterators and lambdas. Keep types explicit at Vulkan and JNI boundaries and where width or conversion matters.
-- Use templates, concepts, and `constexpr` when they express a real compile-time contract. Explicit instantiation in the `.cpp`, as in [Scene](../app/src/main/cpp/src/zenith/core/components/scene.cpp#L192-L246), is an option when the supported type set is deliberately closed. Keep the abstraction proportional to the problem.
+- Use templates, concepts, and `constexpr` when they express a real compile-time contract. Explicit instantiation in the `.cpp`, as in [Scene](../app/src/main/cpp/src/zenith/core/components/scene.cpp#L197-L251), is an option when the supported type set is deliberately closed. Keep the abstraction proportional to the problem.
 
 ### Android rendering performance
 

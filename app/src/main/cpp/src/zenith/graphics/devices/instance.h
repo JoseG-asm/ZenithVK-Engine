@@ -5,7 +5,7 @@
 namespace ZenithVK::Graphics {
     class Instance {
     public:
-        explicit Instance(bool enableVulkanValidationLayers);
+        explicit Instance(bool requestValidation);
         ~Instance();
 
         VkInstance GetInstance() const {
@@ -22,8 +22,8 @@ namespace ZenithVK::Graphics {
         };
 
     private:
-        void createInstance();
-        void setupDebugMessenger();
+        void createInstance(bool requestValidation);
+        void setupDebugMessenger(const VkDebugUtilsMessengerCreateInfoEXT& createInfo) noexcept;
         bool checkValidationLayerSupport();
 
         /* instance handle */
@@ -32,21 +32,6 @@ namespace ZenithVK::Graphics {
         /* debug messenger handle if u will use validation layers */
         VkDebugUtilsMessengerEXT m_debugMessenger{VK_NULL_HANDLE};
 
-        /* layers in which can be used */
-        const std::vector<const char *> m_validationLayers = {
-                "VK_LAYER_KHRONOS_validation"
-        };
-
-        std::vector<const char*> m_instanceExtensions = {
-                "VK_KHR_android_surface",
-                "VK_KHR_surface"
-        };
-
-        /* if u wanna use the validation vulkan layers */
-        bool m_enableVulkanValidationLayers{false};
-
-        // functions
         PFN_vkDestroyDebugUtilsMessengerEXT m_destroyDebugUtilsMessengerEXT = nullptr;
-        PFN_vkCreateDebugUtilsMessengerEXT m_createDebugUtilsMessengerEXT = nullptr;
     };
 }

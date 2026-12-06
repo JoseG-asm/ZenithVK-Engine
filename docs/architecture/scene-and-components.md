@@ -8,13 +8,13 @@
 
 ### What Scene owns
 
-[`Scene::Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L23-L76) borrows `Pipeline`, `DescriptorSet`, `Swapchain`, `Device`, and `CommandBuffer` from the renderer. It owns:
+[`Scene::Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L28-L81) borrows `Pipeline`, `DescriptorSet`, `Swapchain`, `Device`, and `CommandBuffer` from the renderer. It owns:
 
 - `m_renderablesMap`, an `unordered_map` from string tag to `unique_ptr<Renderable>`, and a scratch list of secondary command buffer handles for the current image.
 - An `Entity` ID generator, the list of entity IDs, and six `ComponentManager<T>` instances for `Transform`, `Sampler2D`, `TextureLoader`, `MeshManager`, `Camera`, and `CommandEncoder`. The managers are constructed even though the demo does not add entities.
 - The acquire/render-finished semaphores and fence for each frame slot, the frame and image indices, and host-side delta time. The constructor creates the slot fences initially signaled. [Frame Lifecycle](frame-lifecycle-and-synchronization.md#resource-indexing) documents how those handles are used.
 
-[`Scene::~Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L78-L87) clears the active renderables and destroys the frame synchronization objects; its owned members are then destroyed. It relies on the renderer's [shutdown ordering](engine-lifecycle-and-ownership.md#teardown) to stop using them before this happens. The device, pool, and other borrowed renderer objects must still exist during those destructors.
+[`Scene::~Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L83-L92) clears the active renderables and destroys the frame synchronization objects; its owned members are then destroyed. It relies on the renderer's [shutdown ordering](engine-lifecycle-and-ownership.md#teardown) to stop using them before this happens. The device, pool, and other borrowed renderer objects must still exist during those destructors.
 
 ```mermaid
 classDiagram
@@ -82,7 +82,7 @@ Walk through [`Renderable::Renderable`](../../app/src/main/cpp/src/zenith/core/c
 | `Sampler2D` and `TextureLoader` | Define sampling, upload decoded texels, and supply the texture set. | The loader owns the image and view but borrows the sampler; the pool supplies the texture set. |
 | `CommandEncoder` | Record and cache the per-image draw. | Borrows mesh, texture, pipeline, descriptor manager and allocator context. Its secondaries become references in the primary. |
 
-Source: [scene.cpp, moving the renderable into the tag map](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L291-L299).
+Source: [scene.cpp, moving the renderable into the tag map](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L337-L345).
 
 ```cpp
 void ZenithVK::Graphics::Scene::addObject(
@@ -118,7 +118,7 @@ sequenceDiagram
 
 ### Scene participation in the frame
 
-[`Scene::drawScene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L252-L289) traverses **only `m_renderablesMap`** to record or retrieve the secondaries for the acquired image. It passes that list to the primary and submits it. [`Scene::update`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L301-L314) also traverses only that map, writing each object's camera and transform UBOs for the same image, then invokes the renderer's callback. The callback borrows `"cube"` through `GetObject` and increments its rotation. This explains the visible intent of the demo and where a new model value enters the pipeline; [Frame Lifecycle](frame-lifecycle-and-synchronization.md#one-frame-through-the-source) records the actual post-submit ordering and its synchronization caveat.
+[`Scene::drawScene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L257-L325) traverses **only `m_renderablesMap`** to record or retrieve the secondaries after acquiring a valid image. It passes that list to the primary and submits it after a successful fence reset. After an accepted present request, [`Scene::update`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L347-L360) also traverses only that map, writing each object's camera and transform UBOs for the same image, then invokes the renderer's callback. The callback borrows `"cube"` through `GetObject` and increments its rotation. [Frame Lifecycle](frame-lifecycle-and-synchronization.md#one-frame-through-the-source) records the post-submit ordering and its synchronization caveat.
 
 During normal startup the scene and resources are assembled before launching the thread. The loop owns the normal frame mutations. The source does not define a concurrent UI editing protocol or an object-removal path that protects the recordings already submitted.
 
@@ -126,7 +126,7 @@ During normal startup the scene and resources are assembled before launching the
 
 [`Entity::createEntity`](../../app/src/main/cpp/src/zenith/core/components/entity.cpp#L3-L5) returns `next++`; it is an ID generator, not a base class representing an object hierarchy. `Scene::newEntity()` appends the ID to `m_entities`. `ComponentManager<T>` is a typed `unordered_map<EntityID, unique_ptr<T>>`: `add` transfers ownership or replaces the prior entry, `remove` erases and destroys, `has` checks membership, and `Get` returns a borrowed pointer or null for a missing match. A borrow cannot remain valid after its owner has replaced or erased the component. There is no generation or coordinated entity-removal mechanism in `Scene`.
 
-Source: [scene.cpp, `newEntity`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L90-L96).
+Source: [scene.cpp, `newEntity`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L95-L101).
 
 ```cpp
 EntityID ZenithVK::Graphics::Scene::newEntity() {
@@ -162,7 +162,7 @@ T* Get(EntityID e) {
 }
 ```
 
-[`Scene::addComponent<T>` and `GetComponent<T>`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L98-L190) dispatch to those managers through `if constexpr` branches. The supported types are explicit; the definitions are in `scene.cpp` and the [explicit instantiations](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L192-L246) define the compiled API surface. This is a small typed storage mechanism, not automatic discovery of arbitrary components or systems.
+[`Scene::addComponent<T>` and `GetComponent<T>`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L103-L195) dispatch to those managers through `if constexpr` branches. The supported types are explicit; the definitions are in `scene.cpp` and the [explicit instantiations](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L197-L251) define the compiled API surface. This is a small typed storage mechanism, not automatic discovery of arbitrary components or systems.
 
 | Branch of `addComponent<T>` | What the code actually does |
 | --- | --- |

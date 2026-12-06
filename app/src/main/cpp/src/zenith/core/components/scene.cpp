@@ -18,6 +18,11 @@
 #include "graphics/driver.h"
 #include "graphics/util.h"
 
+namespace {
+    // Return to the render loop periodically so it can observe a stop request.
+    constexpr u64 FRAME_WAIT_TIMEOUT_NS = 50'000'000;
+}
+
 ZenithVK::Graphics::Util::Log s_logger(ANDROID_LOG_ERROR, "ZenithVK Renderer");
 
 ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
@@ -32,7 +37,7 @@ ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
         m_commandBuffers(commandBuffer) {
     // helpers functions first
     m_resetFences = Driver::GetDriver().GetProcAddr<PFN_vkResetFences>("vkResetFences");
-    m_deviceWaitIdle = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle");
+    m_waitForFences = Driver::GetDriver().GetProcAddr<PFN_vkWaitForFences>("vkWaitForFences");
     m_destroySemaphore = Driver::GetDriver().GetProcAddr<PFN_vkDestroySemaphore>("vkDestroySemaphore");
     m_destroyFence = Driver::GetDriver().GetProcAddr<PFN_vkDestroyFence>("vkDestroyFence");
     m_createSemaphore = Driver::GetDriver().GetProcAddr<PFN_vkCreateSemaphore>("vkCreateSemaphore");
@@ -249,43 +254,84 @@ void ZenithVK::Graphics::Scene::computeDeltaDeviation() {
     m_lastTime = std::chrono::high_resolution_clock::now();
 }
 
-void ZenithVK::Graphics::Scene::drawScene() {
-    // get free image to render
-    // wait fences
-    m_vulkanSwapchain->acquireNextImage(m_imageAvailableSemaphores[m_currentFrame], &m_inFlightFences[m_currentFrame],
-                                        &m_swapChainImageIndex);
-
-    // record secondary command buffers if necessary
-
-    // clear secondary buffers of frame first to news ones
-    m_secondaryBuffersPerFrame.clear();
-    for (auto &[tag, object]: m_renderablesMap) {
-        object->recordCommands(m_swapChainImageIndex);
-        m_secondaryBuffersPerFrame.emplace_back(
-                object->GetSecondaryCommandBuffer(m_swapChainImageIndex));
+VkResult ZenithVK::Graphics::Scene::drawScene() {
+    if (!m_waitForFences || !m_resetFences) {
+        Util::logVkResult(VK_ERROR_INITIALIZATION_FAILED, "Resolve frame fence entry points", m_currentFrame);
+        return VK_ERROR_INITIALIZATION_FAILED;
     }
 
-    // if command buffer is already recorded this function simple returns through the flag 'recorded' this is only recorded when the command buffer is dirty
-    m_commandBuffers->begin(m_swapChainImageIndex, m_secondaryBuffersPerFrame, m_vulkanSwapchain);
-    m_commandBuffers->end(m_swapChainImageIndex);
+    const VkDevice device = m_vulkanDevice->GetDevice();
+    const VkFence inFlightFence = m_inFlightFences[m_currentFrame];
+    const VkResult waitResult = m_waitForFences(device, 1, &inFlightFence, VK_TRUE, FRAME_WAIT_TIMEOUT_NS);
+    if (waitResult != VK_SUCCESS) {
+        if (waitResult != VK_TIMEOUT || ZENITHVK_ENABLE_VULKAN_VALIDATION) {
+            Util::logVkResult(waitResult, "vkWaitForFences (frame)", m_currentFrame);
+        }
+        return waitResult;
+    }
 
-    // get pre recorded command buffer to submit
-    auto cmdFrame = m_commandBuffers->GetCommandBuffer(m_swapChainImageIndex);
+    const VkSemaphore imageAvailable = m_imageAvailableSemaphores[m_currentFrame];
+    u32 imageIndex = 0;
+    const VkResult acquireResult = m_vulkanSwapchain->acquireNextImage(imageAvailable, FRAME_WAIT_TIMEOUT_NS, imageIndex);
+    if (acquireResult != VK_SUCCESS && acquireResult != VK_SUBOPTIMAL_KHR) {
+        if ((acquireResult != VK_TIMEOUT && acquireResult != VK_NOT_READY) || ZENITHVK_ENABLE_VULKAN_VALIDATION) {
+            Util::logVkResult(acquireResult, "vkAcquireNextImageKHR", m_currentFrame);
+        }
+        return acquireResult;
+    }
+#if ZENITHVK_ENABLE_VULKAN_VALIDATION
+    Util::logVkResult(acquireResult, "vkAcquireNextImageKHR", m_currentFrame, imageIndex);
+#endif
 
-    // submit the frame command buffer + secondary buffers of scene objects
-    m_commandBuffers->submit(cmdFrame, m_imageAvailableSemaphores[m_currentFrame], m_renderFinishedSemaphores[m_currentFrame],
-                             m_inFlightFences[m_currentFrame]);
+    // Collect secondary command buffers, recording them on a cache miss.
+    m_secondaryBuffersPerFrame.clear();
+    for (auto& [tag, object] : m_renderablesMap) {
+        object->recordCommands(imageIndex);
+        m_secondaryBuffersPerFrame.emplace_back(object->GetSecondaryCommandBuffer(imageIndex));
+    }
 
-    // present frame
-    m_vulkanSwapchain->queuePresent(m_renderFinishedSemaphores[m_currentFrame], &m_swapChainImageIndex);
+    m_commandBuffers->begin(imageIndex, m_secondaryBuffersPerFrame, m_vulkanSwapchain);
+    m_commandBuffers->end(imageIndex);
+    const VkCommandBuffer commandBuffer = m_commandBuffers->GetCommandBuffer(imageIndex);
+    const VkSemaphore renderFinished = m_renderFinishedSemaphores[m_currentFrame];
 
-    // next frame
+    // Leave the slot fence untouched until the frame is ready to submit.
+    const VkResult resetResult = m_resetFences(device, 1, &inFlightFence);
+    if (resetResult != VK_SUCCESS) {
+        return abortAcquiredFrame(resetResult, "vkResetFences (frame)", imageIndex);
+    }
+
+    const VkResult submitResult = m_commandBuffers->submit(commandBuffer, imageAvailable, renderFinished, inFlightFence);
+    if (submitResult != VK_SUCCESS) {
+        return abortAcquiredFrame(submitResult, "vkQueueSubmit", imageIndex);
+    }
+
+    const VkResult presentResult = m_vulkanSwapchain->queuePresent(renderFinished, imageIndex);
+    if (presentResult != VK_SUCCESS && presentResult != VK_SUBOPTIMAL_KHR) {
+        Util::logVkResult(presentResult, "vkQueuePresentKHR", m_currentFrame, imageIndex);
+        return presentResult;
+    }
+#if ZENITHVK_ENABLE_VULKAN_VALIDATION
+    Util::logVkResult(presentResult, "vkQueuePresentKHR", m_currentFrame, imageIndex);
+#endif
+
+    m_swapChainImageIndex = imageIndex;
     m_currentFrame = (m_currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
 
-    // delta time deviation
     m_actualTime = std::chrono::high_resolution_clock::now();
     m_deltaTime = m_actualTime - m_lastTime;
     m_lastTime = m_actualTime;
+    return presentResult == VK_SUCCESS ? acquireResult : presentResult;
+}
+
+VkResult ZenithVK::Graphics::Scene::abortAcquiredFrame(VkResult result, const char* operation, u32 imageIndex) {
+    Util::logVkResult(result, operation, m_currentFrame, imageIndex);
+    if (result != VK_ERROR_DEVICE_LOST) {
+        // The acquire signal has no graphics wait. Queue a wait for the teardown device wait to cover.
+        const VkResult cleanupResult = m_commandBuffers->enqueueAcquireWait(m_imageAvailableSemaphores[m_currentFrame]);
+        Util::logVkResult(cleanupResult, "vkQueueSubmit (abandoned acquire)", m_currentFrame, imageIndex);
+    }
+    return result;
 }
 
 void ZenithVK::Graphics::Scene::addObject(

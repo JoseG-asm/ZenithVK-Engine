@@ -91,7 +91,7 @@ The rotation uses the model's Y axis, even though the camera uses world Z as its
 
 ### Camera view
 
-`Camera` owns the UBO storage; it is not a separate scene controller that computes a changing view. [`Scene::update`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L301-L314) passes camera position `(1, 2, 2)` to `UniformBuffer::updateCameraBuffer`. That function computes:
+`Camera` owns the UBO storage; it is not a separate scene controller that computes a changing view. [`Scene::update`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L347-L360) passes camera position `(1, 2, 2)` to `UniformBuffer::updateCameraBuffer`. That function computes:
 
 - eye: `e = (1, 2, 2)`;
 - target: `c = (0, 0, 0)`;
@@ -208,7 +208,7 @@ This is the result of the stated input matrices, not a claim about the rendered 
 
 ### Per-frame upload and animation
 
-[`Scene::update`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L301-L314) computes camera `view`/`proj` and `Transform::getModelMatrix()` for each renderable and writes the corresponding buffers indexed by the acquired image. These ranges are exposed to GLSL through sets 0 and 2. It then invokes `onUpdate`. In [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L108-L124), the callback borrows `"cube"` and uses:
+After an accepted present request, [`Scene::update`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L347-L360) computes camera `view`/`proj` and `Transform::getModelMatrix()` for each renderable and writes the corresponding buffers indexed by the acquired image. These ranges are exposed to GLSL through sets 0 and 2. It then invokes `onUpdate`. In [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L108-L134), the callback borrows `"cube"` and uses:
 
 $$
 \Delta\theta_y = \operatorname{radians}(45^\circ)\,\Delta t,

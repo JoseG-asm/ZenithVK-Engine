@@ -64,9 +64,9 @@ namespace ZenithVK::Graphics {
             }
         }
 
-        VkResult acquireNextImage(VkSemaphore& present, VkFence* lock,  u32 *imageIndex);
+        [[nodiscard]] VkResult acquireNextImage(VkSemaphore imageAvailable, u64 timeoutNs, u32& imageIndex);
 
-        VkResult queuePresent(VkSemaphore& wait, u32 *imageIndex);
+        [[nodiscard]] VkResult queuePresent(VkSemaphore renderFinished, u32 imageIndex);
 
         // helpers to image for now  left here
         void createImage(uint32_t width, uint32_t height, VkFormat format, VkSampleCountFlagBits samples, VkImageTiling tiling, VkImageUsageFlags usage, VkMemoryPropertyFlags properties, VkImage& image, VkDeviceMemory& imageMemory);
@@ -118,10 +118,8 @@ namespace ZenithVK::Graphics {
         std::unique_ptr<Msaa> m_msaaAttachment;
 
         // functions
-        PFN_vkQueueSubmit m_queueSubmit = nullptr;
         PFN_vkQueuePresentKHR m_queuePresentKHR = nullptr;
         PFN_vkAcquireNextImageKHR m_acquireNextImageKHR = nullptr;
-        PFN_vkWaitForFences m_waitForFences = nullptr;
         PFN_vkGetPhysicalDeviceMemoryProperties m_getPhysicalDeviceMemoryProperties = nullptr;
         PFN_vkGetImageMemoryRequirements m_getImageMemoryRequirements = nullptr;
         PFN_vkCreateImage m_createImage = nullptr;

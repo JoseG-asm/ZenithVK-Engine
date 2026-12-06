@@ -57,7 +57,7 @@ void ZenithVK::Graphics::Device::createLogicalDevice() {
     createInfo.ppEnabledExtensionNames = extensions.data();
 
     Util::CHECK_VK_RESULT(m_createDevice(m_physicalDevice->GetPhysicalDevice(), &createInfo, nullptr,
-                                       &m_vulkanDevice), "device", []() {
+                                       &m_vulkanDevice), "vkCreateDevice", []() {
 
     });
 

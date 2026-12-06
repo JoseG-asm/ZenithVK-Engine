@@ -70,7 +70,7 @@ void ZenithVK::Graphics::CommandBuffer::createCommandBuffers(Swapchain* swapchai
     Util::CHECK_VK_RESULT(
             m_allocateCommandBuffers(m_vulkanDevice->GetDevice(), &allocateInfo,
                                    m_commandBuffers.data()),
-            "commandbuffers", []() {
+             "vkAllocateCommandBuffers (primary)", []() {
 
             });
 
@@ -166,26 +166,39 @@ void ZenithVK::Graphics::CommandBuffer::endSingleTimeCommands(VkCommandBuffer co
     m_freeCommandBuffers(m_vulkanDevice->GetDevice(), m_commandBufferAllocator->GetCommandPool(), 1, &commandBuffer);
 }
 
-void ZenithVK::Graphics::CommandBuffer::submit(const VkCommandBuffer& commandBuffer, VkSemaphore const &waitSemaphore,
-                                               VkSemaphore const &signalSemaphore,
-                                               VkFence lockFence) {
-    VkSubmitInfo submitInfo = {};
+VkResult ZenithVK::Graphics::CommandBuffer::submit(const VkCommandBuffer& commandBuffer,
+                                                  const VkSemaphore& waitSemaphore,
+                                                  const VkSemaphore& signalSemaphore, VkFence inFlightFence) {
+    if (!m_queueSubmit) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+
+    constexpr VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    VkSubmitInfo submitInfo{};
     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &commandBuffer;
-
-    // Pipeline stages used to wait at for graphics queue submissions.
-    static VkPipelineStageFlags submitPipelineStages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    submitInfo.pWaitDstStageMask = &submitPipelineStages;
+    submitInfo.pWaitDstStageMask = &waitStage;
     submitInfo.waitSemaphoreCount = 1;
     submitInfo.pWaitSemaphores = &waitSemaphore;
-
     submitInfo.signalSemaphoreCount = 1;
     submitInfo.pSignalSemaphores = &signalSemaphore;
 
-    m_resetFences(m_vulkanDevice->GetDevice(), 1, &lockFence);
-    m_queueSubmit(std::get<0>(m_vulkanDevice->GetQueues()), 1, &submitInfo, lockFence);
+    return m_queueSubmit(std::get<0>(m_vulkanDevice->GetQueues()), 1, &submitInfo, inFlightFence);
 }
 
+VkResult ZenithVK::Graphics::CommandBuffer::enqueueAcquireWait(VkSemaphore imageAvailable) {
+    if (!m_queueSubmit) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
 
+    constexpr VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.waitSemaphoreCount = 1;
+    submitInfo.pWaitSemaphores = &imageAvailable;
+    submitInfo.pWaitDstStageMask = &waitStage;
+
+    return m_queueSubmit(std::get<0>(m_vulkanDevice->GetQueues()), 1, &submitInfo, VK_NULL_HANDLE);
+}
 

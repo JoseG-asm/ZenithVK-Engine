@@ -50,8 +50,9 @@ namespace ZenithVK::Graphics {
         VkCommandBuffer beginSingleTimeCommands();
         void endSingleTimeCommands(VkCommandBuffer commandBuffer);
 
-        // submit command buffer
-        void submit(const VkCommandBuffer& commandBuffer, const VkSemaphore &waitSemaphore, const VkSemaphore &signalSemaphore, VkFence lockFence);
+        [[nodiscard]] VkResult submit(const VkCommandBuffer& commandBuffer, const VkSemaphore& waitSemaphore,
+                                      const VkSemaphore& signalSemaphore, VkFence inFlightFence);
+        [[nodiscard]] VkResult enqueueAcquireWait(VkSemaphore imageAvailable);
 
     private:
         Device* m_vulkanDevice;

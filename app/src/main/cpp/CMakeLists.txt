@@ -129,6 +129,10 @@ add_subdirectory(deps/glm)
 add_library(stb_image STATIC src/zenith/graphics/stb_image_lib.cpp)
 add_library(${CMAKE_PROJECT_NAME} SHARED ${ZENITH_SOURCES})
 
+option(ZENITHVK_ENABLE_VULKAN_VALIDATION "Enable opt-in Vulkan validation and diagnostics" OFF)
+target_compile_definitions(${CMAKE_PROJECT_NAME}
+        PRIVATE ZENITHVK_ENABLE_VULKAN_VALIDATION=$<BOOL:${ZENITHVK_ENABLE_VULKAN_VALIDATION}>)
+
 # Specifies libraries CMake should link to your target library. You
 # can link libraries from various origins, such as libraries defined in this
 # build script, prebuilt third-party libraries, or Android system libraries.

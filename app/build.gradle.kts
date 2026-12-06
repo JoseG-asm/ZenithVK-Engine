@@ -6,6 +6,8 @@ plugins {
     alias(libs.plugins.kotlin.android)
 }
 
+val enableVulkanValidation = providers.gradleProperty("zenithvkVulkanValidation").orNull == "true"
+
 android {
     ndkVersion = "30.0.16248370"
     namespace = "com.mcdev.zenithengine"
@@ -28,7 +30,21 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            externalNativeBuild {
+                cmake {
+                    val validationOption = if (enableVulkanValidation) "ON" else "OFF"
+                    arguments += "-DZENITHVK_ENABLE_VULKAN_VALIDATION=$validationOption"
+                }
+            }
+        }
+
         release {
+            externalNativeBuild {
+                cmake {
+                    arguments += "-DZENITHVK_ENABLE_VULKAN_VALIDATION=OFF"
+                }
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

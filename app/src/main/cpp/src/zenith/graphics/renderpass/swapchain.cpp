@@ -15,10 +15,8 @@ ZenithVK::Graphics::Swapchain::Swapchain(VkExtent2D *customExtent, Device *devic
                                          Android::Surface *surface, CommandBuffer *buffer)
         : m_vulkanDevice(device), m_vulkanAndroidSurface(surface), m_vulkanCommandBuffers(buffer),
           windowExtent(customExtent) {
-    m_queueSubmit = Driver::GetDriver().GetProcAddr<PFN_vkQueueSubmit>("vkQueueSubmit");
     m_queuePresentKHR = Driver::GetDriver().GetProcAddr<PFN_vkQueuePresentKHR>("vkQueuePresentKHR");
     m_acquireNextImageKHR = Driver::GetDriver().GetProcAddr<PFN_vkAcquireNextImageKHR>("vkAcquireNextImageKHR");
-    m_waitForFences = Driver::GetDriver().GetProcAddr<PFN_vkWaitForFences>("vkWaitForFences");
     m_getPhysicalDeviceMemoryProperties = Driver::GetDriver().GetProcAddr<PFN_vkGetPhysicalDeviceMemoryProperties>("vkGetPhysicalDeviceMemoryProperties");
     m_allocateMemory = Driver::GetDriver().GetProcAddr<PFN_vkAllocateMemory>("vkAllocateMemory");
     m_createImage = Driver::GetDriver().GetProcAddr<PFN_vkCreateImage>("vkCreateImage");
@@ -202,7 +200,7 @@ void ZenithVK::Graphics::Swapchain::createSwapchain() {
 
     Util::CHECK_VK_RESULT(m_createSwapchainKHR(m_vulkanDevice->GetDevice(), &createInfo, nullptr,
                                                &m_vulkanSwapChain),
-                          "swapchain", []() {});
+                          "vkCreateSwapchainKHR", []() {});
 
 
     uint32_t actualImageCount = 0;
@@ -237,7 +235,7 @@ void ZenithVK::Graphics::Swapchain::createImageViews() {
         viewInfo.subresourceRange.layerCount = 1;
 
         Util::CHECK_VK_RESULT(m_createImageView(m_vulkanDevice->GetDevice(), &viewInfo, nullptr,
-                                                &m_swapChainImageViews[i]), "image view", []() {
+                                                 &m_swapChainImageViews[i]), "vkCreateImageView (swapchain)", []() {
 
         });
     }
@@ -405,33 +403,33 @@ ZenithVK::Graphics::Swapchain::copyBufferToImage(VkBuffer buffer, VkImage image,
     m_vulkanCommandBuffers->endSingleTimeCommands(commandBuffer);
 }
 
-VkResult ZenithVK::Graphics::Swapchain::acquireNextImage(VkSemaphore &present, VkFence *lock,
-                                                         u32 *imageIndex) {
-
-    // wait for the previous frame pending completion if provided
-    if (lock != nullptr)
-        m_waitForFences(m_vulkanDevice->GetDevice(), 1, lock, VK_TRUE, UINT64_MAX);
+VkResult ZenithVK::Graphics::Swapchain::acquireNextImage(VkSemaphore imageAvailable, u64 timeoutNs, u32& imageIndex) {
+    if (!m_acquireNextImageKHR) {
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
 
     return m_acquireNextImageKHR(
             m_vulkanDevice->GetDevice(),
             m_vulkanSwapChain,
-            UINT64_MAX,
-            present,
+            timeoutNs,
+            imageAvailable,
             VK_NULL_HANDLE,
-            imageIndex
+            &imageIndex
     );
 }
 
-VkResult ZenithVK::Graphics::Swapchain::queuePresent(VkSemaphore &wait, u32 *imageIndex) {
+VkResult ZenithVK::Graphics::Swapchain::queuePresent(VkSemaphore renderFinished, u32 imageIndex) {
+    if (!m_queuePresentKHR) {
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+
     VkPresentInfoKHR presentInfo{};
     presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     presentInfo.waitSemaphoreCount = 1;
-
-    // pass semaphore in which must be waited
-    presentInfo.pWaitSemaphores = &wait;
+    presentInfo.pWaitSemaphores = &renderFinished;
     presentInfo.swapchainCount = 1;
     presentInfo.pSwapchains = &m_vulkanSwapChain;
-    presentInfo.pImageIndices = imageIndex;
+    presentInfo.pImageIndices = &imageIndex;
 
     return m_queuePresentKHR(std::get<1>(m_vulkanDevice->GetQueues()), &presentInfo);
 }

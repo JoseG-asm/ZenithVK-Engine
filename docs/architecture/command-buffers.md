@@ -21,6 +21,7 @@ classDiagram
         begin()
         end()
         submit()
+        enqueueAcquireWait()
         beginSingleTimeCommands()
         endSingleTimeCommands()
     }
@@ -55,7 +56,7 @@ classDiagram
 
 ### Secondary recording
 
-[`Scene::drawScene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L252-L270) first calls `recordCommands(i)` for each object. `Renderable` delegates to its `CommandEncoder` and returns the secondary handle for the scratch list. The source records these encoders **sequentially on the render thread**. Secondary command buffers are compatible with other recording strategies, but their existence is not evidence of parallel recording in ZenithVK.
+After getting a valid image index, [`Scene::drawScene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L273-L294) calls `recordCommands(i)` for each object. `Renderable` delegates to its `CommandEncoder` and returns the secondary handle for the scratch list. The source records these encoders **sequentially on the render thread**. Secondary command buffers are compatible with other recording strategies, but their existence is not evidence of parallel recording in ZenithVK.
 
 In [`CommandEncoder::recordCommands`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L75-L127):
 
@@ -121,7 +122,9 @@ sequenceDiagram
     else cached primary
         Note over C: The recorded list is not replaced.
     end
+    S->>S: reset the fence for slot f successfully
     S->>C: submit primary[i] with synchronization for slot f
+    C-->>S: VkResult controls whether present is attempted
 ```
 
 ### What gets cached
@@ -183,7 +186,7 @@ The separation lets object-specific draws be assembled under an image-specific r
 
 ## Known Issues and Validation
 
-The audit covers [missing cache invalidation under scene mutation](../TECHNICAL_AUDIT.md#12-command-buffer-reuse-has-no-invalidation-protocol-for-scene-changes), [zero secondaries from the unfinished entity path](../TECHNICAL_AUDIT.md#9-typed-composition-exists-but-does-not-feed-the-frame), and [failure handling in submit](../TECHNICAL_AUDIT.md#4-acquire-submit-and-present-lack-failure-propagation-and-recovery). Continued execution after a failed begin/end or secondary allocation can make software flags diverge from actual Vulkan state.
+`Scene` now checks the frame fence reset and [`CommandBuffer::submit`](../../app/src/main/cpp/src/zenith/graphics/commandbuffers/commandbuffer.cpp#L169-L188) result before presenting. See [frame result handling](frame-lifecycle-and-synchronization.md#frame-result-handling) for the wait-only cleanup path. [Cache invalidation under scene mutation](../TECHNICAL_AUDIT.md#12-command-buffer-reuse-has-no-invalidation-protocol-for-scene-changes) and [zero secondaries from the unfinished entity path](../TECHNICAL_AUDIT.md#9-typed-composition-exists-but-does-not-feed-the-frame) remain open. Continued execution after a failed begin/end or secondary allocation can make software flags diverge from actual Vulkan state.
 
 Validation should distinguish the first recording for an image, ordinary reuse, an empty draw list, and mutation of a recorded object's dependencies. A CPU trace with a representative scene would show how much time the cache saves; it is not measured here.
 
