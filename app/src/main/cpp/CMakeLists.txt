@@ -136,6 +136,7 @@ if(NOT ZENITHVK_MAX_SAMPLES MATCHES "^(1|2|4|8|16|32|64)$")
     message(FATAL_ERROR "zenithvkMaxSamples must be one of 1, 2, 4, 8, 16, 32 or 64")
 endif()
 option(ZENITHVK_SAMPLE_SHADING "Use full sample shading when supported" ON)
+message(STATUS "ZenithVK native options: validation=${ZENITHVK_ENABLE_VULKAN_VALIDATION} gpuTiming=${ZENITHVK_GPU_TIMING} maxSamples=${ZENITHVK_MAX_SAMPLES} sampleShading=${ZENITHVK_SAMPLE_SHADING}")
 target_compile_definitions(${CMAKE_PROJECT_NAME}
         PRIVATE ZENITHVK_ENABLE_VULKAN_VALIDATION=$<BOOL:${ZENITHVK_ENABLE_VULKAN_VALIDATION}>
                 ZENITHVK_GPU_TIMING=$<BOOL:${ZENITHVK_GPU_TIMING}>

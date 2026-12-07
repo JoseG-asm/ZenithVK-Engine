@@ -49,7 +49,7 @@ android {
             externalNativeBuild {
                 cmake {
                     arguments += "-DZENITHVK_ENABLE_VULKAN_VALIDATION=OFF"
-                    arguments += "-DZENITHVK_GPU_TIMING=OFF"
+                    arguments += "-DZENITHVK_GPU_TIMING=${if (enableGpuTiming) "ON" else "OFF"}"
                     arguments += "-DZENITHVK_MAX_SAMPLES=64"
                     arguments += "-DZENITHVK_SAMPLE_SHADING=ON"
                 }

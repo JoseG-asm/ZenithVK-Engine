@@ -13,6 +13,11 @@
 
 #include <algorithm>
 #include <limits>
+#include <stdexcept>
+
+namespace {
+    [[maybe_unused]] constexpr u32 GPU_TIMING_SAMPLE_WINDOW = 120;
+}
 
 ZenithVK::Graphics::CommandBuffer::CommandBuffer(ZenithVK::Graphics::Device *device)
         : m_vulkanDevice(device)  {
@@ -79,24 +84,54 @@ void ZenithVK::Graphics::CommandBuffer::createCommandBuffers(Swapchain* swapchai
         m_commandBuffersManager[i] = {m_commandBuffers[i], false, false};
     }
 #if ZENITHVK_GPU_TIMING
-    const u32 count = swapchain->GetSwapchainDetails().imageCount;
-    if (m_vulkanDevice->GetTimestampValidBits() == 0 || count > std::numeric_limits<u32>::max() / 2) {
-        __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG, "GPU timestamps unavailable for this graphics queue");
+    const u32 imageCount = swapchain->GetSwapchainDetails().imageCount;
+    const u32 validBits = m_vulkanDevice->GetTimestampValidBits();
+    const float timestampPeriod = m_vulkanDevice->GetProperties().limits.timestampPeriod;
+    if (validBits == 0) {
+        __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
+                            "GPU timing unavailable: graphics queue reports timestampValidBits=0");
         return;
     }
-    const auto createPool = m_vulkanDevice->GetDeviceFunction<PFN_vkCreateQueryPool>("vkCreateQueryPool");
-    m_destroyQueryPool = m_vulkanDevice->GetDeviceFunction<PFN_vkDestroyQueryPool>("vkDestroyQueryPool");
-    m_getQueryPoolResults = m_vulkanDevice->GetDeviceFunction<PFN_vkGetQueryPoolResults>("vkGetQueryPoolResults");
-    m_cmdResetQueryPool = m_vulkanDevice->GetDeviceFunction<PFN_vkCmdResetQueryPool>("vkCmdResetQueryPool");
-    m_cmdWriteTimestamp = m_vulkanDevice->GetDeviceFunction<PFN_vkCmdWriteTimestamp>("vkCmdWriteTimestamp");
-    VkQueryPoolCreateInfo info{};
-    info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
-    info.queryType = VK_QUERY_TYPE_TIMESTAMP;
-    info.queryCount = 2 * count;
-    VkQueryPool pool = VK_NULL_HANDLE;
-    const VkResult result = createPool(m_vulkanDevice->GetDevice(), &info, nullptr, &pool);
-    if (result == VK_SUCCESS) m_timestampPool = pool;
-    else Util::logVkResult(result, "vkCreateQueryPool (GPU timing disabled)");
+    if (!(timestampPeriod > 0.0f)) {
+        __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
+                            "GPU timing unavailable: timestampPeriod is not positive (%.3f)", timestampPeriod);
+        return;
+    }
+    if (imageCount == 0 || imageCount > std::numeric_limits<u32>::max() / 2) {
+        __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
+                            "GPU timing unavailable: invalid swapchain image count (%u)", imageCount);
+        return;
+    }
+    try {
+        const auto createPool = m_vulkanDevice->GetDeviceFunction<PFN_vkCreateQueryPool>("vkCreateQueryPool");
+        m_destroyQueryPool = m_vulkanDevice->GetDeviceFunction<PFN_vkDestroyQueryPool>("vkDestroyQueryPool");
+        m_getQueryPoolResults = m_vulkanDevice->GetDeviceFunction<PFN_vkGetQueryPoolResults>("vkGetQueryPoolResults");
+        m_cmdResetQueryPool = m_vulkanDevice->GetDeviceFunction<PFN_vkCmdResetQueryPool>("vkCmdResetQueryPool");
+        m_cmdWriteTimestamp = m_vulkanDevice->GetDeviceFunction<PFN_vkCmdWriteTimestamp>("vkCmdWriteTimestamp");
+        VkQueryPoolCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount = 2 * imageCount;
+        VkQueryPool pool = VK_NULL_HANDLE;
+        const VkResult result = createPool(m_vulkanDevice->GetDevice(), &info, nullptr, &pool);
+        if (result != VK_SUCCESS) {
+            Util::logVkResult(result, "vkCreateQueryPool");
+            __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
+                                "GPU timing unavailable: vkCreateQueryPool failed (%d)", static_cast<int>(result));
+            return;
+        }
+        m_timestampPool = pool;
+    } catch (const std::exception& error) {
+        __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
+                            "GPU timing unavailable: %s", error.what());
+        return;
+    }
+    __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
+                        "GPU timing enabled: timestampValidBits=%u period=%.3f ns queries=%u window=%u",
+                        validBits, timestampPeriod, 2 * imageCount, GPU_TIMING_SAMPLE_WINDOW);
+#else
+    __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
+                        "GPU timing disabled at build time (enable with -PzenithvkGpuTiming=true)");
 #endif
 }
 
@@ -106,11 +141,6 @@ void ZenithVK::Graphics::CommandBuffer::invalidatePrimaries() noexcept {
 
 void
 ZenithVK::Graphics::CommandBuffer::begin(u32 imageIndex, const std::vector<VkCommandBuffer>& secondaryCommands, Swapchain* swapchain) {
-#if ZENITHVK_GPU_TIMING
-    // Timestamps must be written by every submission. The image's previous submission was
-    // already retired in Scene before recording, so forcing a re-record here is safe.
-    if (m_timestampPool) m_commandBuffersManager[imageIndex].dirty = true;
-#endif
     if(m_commandBuffersManager[imageIndex].dirty) {
         Util::CHECK_VK_RESULT(m_resetCommandBuffer(m_commandBuffersManager[imageIndex].commandBuffer, 0), "vkResetCommandBuffer (primary)");
         m_commandBuffersManager[imageIndex].recorded = false;
@@ -181,27 +211,47 @@ void ZenithVK::Graphics::CommandBuffer::end(u32 imageIndex) {
 void ZenithVK::Graphics::CommandBuffer::collectGpuTime(u32 imageIndex) {
 #if ZENITHVK_GPU_TIMING
     if (!m_timestampPool) return;
+
     u64 ticks[2]{};
     const VkResult result = m_getQueryPoolResults(m_vulkanDevice->GetDevice(), m_timestampPool,
             2 * imageIndex, 2, sizeof(ticks), ticks, sizeof(u64), VK_QUERY_RESULT_64_BIT);
     if (result != VK_SUCCESS) {
-        Util::logVkResult(result, "vkGetQueryPoolResults (completed frame)");
+        // The fence wait should make the range available; this avoids VK_QUERY_RESULT_WAIT_BIT,
+        // which would stall the host on a missing result instead of skipping one sample.
+        if (!m_gpuReadbackFailureLogged) {
+            m_gpuReadbackFailureLogged = true;
+            Util::logVkResult(result, "vkGetQueryPoolResults (GPU timing)");
+            __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
+                                "GPU timing sample skipped: result not available for image %u", imageIndex);
+        }
         return;
     }
+
     const u32 bits = m_vulkanDevice->GetTimestampValidBits();
-    const u64 mask = std::numeric_limits<u64>::max() >> (64 - bits);
+    const u64 mask = bits >= 64 ? std::numeric_limits<u64>::max() : (u64{1} << bits) - 1;
     const u64 elapsed = (ticks[1] - ticks[0]) & mask;
-    const double ms = static_cast<double>(elapsed) * m_vulkanDevice->GetProperties().limits.timestampPeriod / 1e6;
+    const double ms = static_cast<double>(elapsed) *
+                      m_vulkanDevice->GetProperties().limits.timestampPeriod / 1e6;
+
+    if (!m_gpuFirstSampleLogged) {
+        m_gpuFirstSampleLogged = true;
+        __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
+                            "GPU render span (first sample): %.3f ms", ms);
+    }
+
     m_gpuTimeSumMs += ms;
     m_gpuTimeMaxMs = std::max(m_gpuTimeMaxMs, ms);
-    constexpr u32 SAMPLE_WINDOW = 120;
-    if (++m_gpuSampleCount == SAMPLE_WINDOW) {
-        __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG, "GPU render span (%u frames): mean=%.3f ms max=%.3f ms",
-                            SAMPLE_WINDOW, m_gpuTimeSumMs / SAMPLE_WINDOW, m_gpuTimeMaxMs);
+    if (++m_gpuSampleCount == GPU_TIMING_SAMPLE_WINDOW) {
+        __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
+                            "GPU render span (%u frames): mean=%.3f ms max=%.3f ms",
+                            GPU_TIMING_SAMPLE_WINDOW, m_gpuTimeSumMs / GPU_TIMING_SAMPLE_WINDOW,
+                            m_gpuTimeMaxMs);
         m_gpuTimeSumMs = 0.0;
         m_gpuTimeMaxMs = 0.0;
         m_gpuSampleCount = 0;
     }
+#else
+    (void) imageIndex;
 #endif
 }
 

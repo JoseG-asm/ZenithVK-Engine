@@ -79,6 +79,8 @@ namespace ZenithVK::Graphics {
         double m_gpuTimeSumMs = 0.0;
         double m_gpuTimeMaxMs = 0.0;
         u32 m_gpuSampleCount = 0;
+        bool m_gpuFirstSampleLogged = false;
+        bool m_gpuReadbackFailureLogged = false;
 #endif
 
         // functions
