@@ -11,27 +11,20 @@
 #include "core/components/camera.h"
 
 ZenithVK::Graphics::Shader::Shader(const std::string &shaderPath, Device* device) : m_vulkanDevice(device) {
-    m_cmdCopyBuffer = Driver::GetDriver().GetProcAddr<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
-    m_createShaderModule = Driver::GetDriver().GetProcAddr<PFN_vkCreateShaderModule>("vkCreateShaderModule");
-    m_destroyShaderModule = Driver::GetDriver().GetProcAddr<PFN_vkDestroyShaderModule>("vkDestroyShaderModule");
+    m_createShaderModule = device->GetDeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule");
+    m_destroyShaderModule = device->GetDeviceFunction<PFN_vkDestroyShaderModule>("vkDestroyShaderModule");
 
-    m_assetsManager = std::make_unique<Graphics::AssetsManager>();
-    m_shaderCode = m_assetsManager->readAssetFile(shaderPath);
+    const auto words = AssetsManager::readSpirv(shaderPath);
+    VkShaderModuleCreateInfo createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    createInfo.codeSize = words.size() * sizeof(u32);
+    createInfo.pCode = words.data();
 
-    createShaderModule();
+    Util::CHECK_VK_RESULT(m_createShaderModule(device->GetDevice(), &createInfo, nullptr, &m_shaderModule), "vkCreateShaderModule");
 }
 
 ZenithVK::Graphics::Shader::~Shader() {
     m_destroyShaderModule(m_vulkanDevice->GetDevice(), m_shaderModule, nullptr);
-}
-
-void ZenithVK::Graphics::Shader::createShaderModule() {
-    VkShaderModuleCreateInfo createInfo{};
-    createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    createInfo.codeSize = static_cast<size_t>(m_shaderCode.size());
-    createInfo.pCode = reinterpret_cast<const uint32_t*>(m_shaderCode.data());
-
-    Util::CHECK_VK_RESULT(m_createShaderModule(m_vulkanDevice->GetDevice(), &createInfo, nullptr, &m_shaderModule), "shader", [] () {});
 }
 
 
@@ -100,6 +93,7 @@ void ZenithVK::Graphics::VertexBuffer::copyStagingToDeviceBuffer(
                          0, 0, nullptr, 1, &vertexBarrier, 0, nullptr);
 
     oneShotCmdBufferToCopy->endSingleTimeCommands(copyOperation);
+    m_vertexStagingBuffer.reset();
 }
 
 
@@ -127,12 +121,14 @@ void ZenithVK::Graphics::UniformBuffer::allocateCameraBuffer() {
 
 void ZenithVK::Graphics::UniformBuffer::updateCameraBuffer(u32 currentImage, glm::vec3 cameraPos) {
     Camera::UniformBufferObject ubo{};
-    auto swapChainExtent = m_vulkanSwapChain->GetSwapchainDetails().extent;
+    const auto& target = m_vulkanSwapChain->GetSwapchainDetails();
 
     ubo.view = glm::lookAt(cameraPos, glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
 
-    float aspect = static_cast<float>(swapChainExtent.width) /
-                   static_cast<float>(swapChainExtent.height);
+    // The projection is expressed in display orientation. The swapchain image is identity-oriented
+    // (swapped on 90/270) and clipTransform rotates clip space into it, so use the display aspect.
+    const float aspect = static_cast<float>(target.displayExtent.width) /
+                         static_cast<float>(target.displayExtent.height);
 
     ubo.proj = glm::perspective(
             glm::radians(45.0f), // fov
@@ -142,6 +138,7 @@ void ZenithVK::Graphics::UniformBuffer::updateCameraBuffer(u32 currentImage, glm
     );
 
     ubo.proj[1][1] *= -1.0f;
+    ubo.proj = target.clipTransform * ubo.proj;
 
     memcpy(uniformCameraBuffers[currentImage]->GetMappedPtr(), &ubo, sizeof(ubo));
 }

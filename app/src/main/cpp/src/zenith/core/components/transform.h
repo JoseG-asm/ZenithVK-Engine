@@ -19,6 +19,8 @@ namespace ZenithVK::Graphics {
     struct Transform {
         Transform(Device* device, Swapchain* swapchain, DescriptorSet* descriptorSets);
         ~Transform();
+        VkDescriptorSet GetDescriptorSet(u32 image) const { return m_sets[image]; }
+        void rebind(Swapchain* swapchain, DescriptorSet* descriptors);
 
         UniformBuffer* GetUboTransformBuffer() {
             return m_transformUboBuffer.get();
@@ -77,10 +79,10 @@ namespace ZenithVK::Graphics {
 
     private:
         DescriptorSet* m_globalDescriptorSets;
-        Swapchain* m_vulkanSwapChain;
         Device* m_vulkanDevice;
 
         std::unique_ptr<UniformBuffer> m_transformUboBuffer;
+        std::vector<VkDescriptorSet> m_sets;
     };
 
 }

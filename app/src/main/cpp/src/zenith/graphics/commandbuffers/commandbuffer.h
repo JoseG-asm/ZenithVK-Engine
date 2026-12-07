@@ -45,6 +45,8 @@ namespace ZenithVK::Graphics {
         // command buffer record to every frames
         void begin(u32 imageIndex, const std::vector<VkCommandBuffer>& secondaryCommands, Swapchain* swapchain);
         void end(u32 imageIndex);
+        void collectGpuTime(u32 imageIndex);
+        void invalidatePrimaries() noexcept;
 
         // single command shot
         VkCommandBuffer beginSingleTimeCommands();
@@ -52,7 +54,7 @@ namespace ZenithVK::Graphics {
 
         [[nodiscard]] VkResult submit(const VkCommandBuffer& commandBuffer, const VkSemaphore& waitSemaphore,
                                       const VkSemaphore& signalSemaphore, VkFence inFlightFence);
-        [[nodiscard]] VkResult enqueueAcquireWait(VkSemaphore imageAvailable);
+        [[nodiscard]] VkResult enqueueAcquireWait(VkSemaphore imageAvailable, VkFence completionFence);
 
     private:
         Device* m_vulkanDevice;
@@ -66,7 +68,18 @@ namespace ZenithVK::Graphics {
         std::vector<PrimaryCommandBuffer> m_commandBuffersManager{};
 
         // controls single operations sent to gpu
-        VkFence m_controlOperations;
+        VkFence m_controlOperations = VK_NULL_HANDLE;
+
+#if ZENITHVK_GPU_TIMING
+        VkQueryPool m_timestampPool = VK_NULL_HANDLE;
+        PFN_vkCmdResetQueryPool m_cmdResetQueryPool = nullptr;
+        PFN_vkCmdWriteTimestamp m_cmdWriteTimestamp = nullptr;
+        PFN_vkGetQueryPoolResults m_getQueryPoolResults = nullptr;
+        PFN_vkDestroyQueryPool m_destroyQueryPool = nullptr;
+        double m_gpuTimeSumMs = 0.0;
+        double m_gpuTimeMaxMs = 0.0;
+        u32 m_gpuSampleCount = 0;
+#endif
 
         // functions
         PFN_vkAllocateCommandBuffers m_allocateCommandBuffers = nullptr;

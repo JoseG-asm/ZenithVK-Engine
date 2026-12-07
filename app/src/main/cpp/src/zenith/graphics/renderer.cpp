@@ -52,143 +52,242 @@ namespace {
 
 ZenithVK::Graphics::Util::Log logger(ANDROID_LOG_ERROR, "ZenithVK Renderer");
 
-ZenithVK::Graphics::Renderer::Renderer(ANativeWindow *window) : m_running(false) {
-    const TraceSection trace("ZenithVK initialize");
-    m_deviceWaitIdle = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDeviceWaitIdle>(
-            "vkDeviceWaitIdle");
-    if (!m_deviceWaitIdle) {
-        Util::CHECK_VK_RESULT(VK_ERROR_INITIALIZATION_FAILED, "Resolve vkDeviceWaitIdle", []() {});
-    }
+ZenithVK::Graphics::Renderer::Renderer(ANativeWindow* window, const std::string& assetDirectory)
+        : m_window(window), m_assetDirectory(assetDirectory), m_running(false) {}
 
+VkExtent2D ZenithVK::Graphics::Renderer::windowExtent() const {
+    const int width = ANativeWindow_getWidth(m_window);
+    const int height = ANativeWindow_getHeight(m_window);
+    if (width <= 0 || height <= 0) throw std::runtime_error("Native window has no drawable extent");
+    return {static_cast<u32>(width), static_cast<u32>(height)};
+}
+
+void ZenithVK::Graphics::Renderer::initialize() {
+    const TraceSection trace("ZenithVK initialize");
     m_vulkanInstance = std::make_unique<Graphics::Instance>(ZENITHVK_ENABLE_VULKAN_VALIDATION != 0);
 
-    // real metrics
-    u32 width  = ANativeWindow_getWidth(window);
-    u32 height = ANativeWindow_getHeight(window);
-
-    m_vulkanSurfaceInstance = std::make_unique<Android::Surface>(m_vulkanInstance->GetInstance(),
-                                                                 window);
-
-    VkPhysicalDeviceFeatures req_features{};
-    req_features.fillModeNonSolid = VK_TRUE;
-    req_features.samplerAnisotropy = VK_TRUE;
-    req_features.sampleRateShading = VK_TRUE;
-
-    std::vector<const char *> req_extensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
-
+    m_vulkanSurfaceInstance = std::make_unique<Android::Surface>(m_vulkanInstance->GetInstance(), m_window);
     m_vulkanPhysicalDeviceInstance = std::make_unique<Graphics::PhysicalDevice>(
-            m_vulkanSurfaceInstance->GetSurface(), m_vulkanInstance->GetInstance(), req_extensions,
-            &req_features);
-
+            m_vulkanSurfaceInstance->GetSurface(), *m_vulkanInstance);
     m_vulkanDeviceInstance = std::make_unique<Graphics::Device>(
             m_vulkanPhysicalDeviceInstance.get(), m_vulkanInstance->GetInstance());
+    if (!m_running.load()) return;
 
-    m_vulkanCommandBufferInstance = std::make_unique<Graphics::CommandBuffer>(
-            m_vulkanDeviceInstance.get());
+    createSwapchainResources();
+}
 
-    VkExtent2D customExtent{width, height};
+bool ZenithVK::Graphics::Renderer::createSwapchainResources() {
+    const VkExtent2D extent = windowExtent();
+    const VkSwapchainKHR oldSwapchain = m_vulkanSwapchainInstance
+            ? m_vulkanSwapchainInstance->GetHandle() : VK_NULL_HANDLE;
 
-    m_vulkanSwapchainInstance = std::make_unique<Graphics::Swapchain>(nullptr,
-                                                                      m_vulkanDeviceInstance.get(),
-                                                                      m_vulkanSurfaceInstance.get(),
-                                                                      m_vulkanCommandBufferInstance.get());
+    auto commandBuffers = std::make_unique<Graphics::CommandBuffer>(m_vulkanDeviceInstance.get());
+    auto swapchain = std::make_unique<Graphics::Swapchain>(extent, m_vulkanDeviceInstance.get(),
+            m_vulkanSurfaceInstance.get(), commandBuffers.get(), oldSwapchain);
+    // Once vkCreateSwapchainKHR succeeds, the old chain is retired and cannot be used again.
+    if (!m_running.load()) return false;
+    commandBuffers->createCommandBuffers(swapchain.get());
 
-    m_descriptorSetsInstance = std::make_unique<DescriptorSet>(m_vulkanDeviceInstance.get(),
-                                                               m_vulkanSwapchainInstance.get());
+    auto descriptors = std::make_unique<DescriptorSet>(m_vulkanDeviceInstance.get(), swapchain.get());
+    auto pipeline = std::make_unique<Graphics::Pipeline>(m_vulkanDeviceInstance.get(), swapchain.get(),
+            descriptors.get(), m_assetDirectory + "/triangle.frag.spv", m_assetDirectory + "/triangle.vert.spv");
+    auto scene = std::make_unique<Scene>(pipeline.get(), descriptors.get(), swapchain.get(),
+            m_vulkanDeviceInstance.get(), commandBuffers.get(), m_assetDirectory);
+    auto object = std::make_unique<Renderable>(pipeline.get(), descriptors.get(), swapchain.get(),
+            m_vulkanDeviceInstance.get(), commandBuffers.get(), m_assetDirectory + "/statue.jpg");
+    scene->addObject({"cube", std::move(object)});
+    if (!m_running.load()) return false;
 
-    m_vulkanPipelineInstance = std::make_unique<Graphics::Pipeline>(m_vulkanDeviceInstance.get(),
-                                                                    m_vulkanSwapchainInstance.get(),
-                                                                    m_descriptorSetsInstance.get(),
-                                                                    "/data/data/com.mcdev.zenithengine/files/triangle.frag.spv",
-                                                                    "/data/data/com.mcdev.zenithengine/files/triangle.vert.spv");
+    // Commit in dependency order; each assignment releases the previous generation.
+    m_scene = std::move(scene);
+    m_vulkanPipelineInstance = std::move(pipeline);
+    m_descriptorSetsInstance = std::move(descriptors);
+    m_vulkanCommandBufferInstance = std::move(commandBuffers);
+    m_vulkanSwapchainInstance = std::move(swapchain);
+    return true;
+}
 
-    // create all primary command buffers to frames
-    m_descriptorSetsInstance->allocateDescriptorSets();
-    m_vulkanCommandBufferInstance->createCommandBuffers(m_vulkanSwapchainInstance.get());
+bool ZenithVK::Graphics::Renderer::recreateSwapchain() {
+    if (!m_vulkanDeviceInstance || !m_vulkanDeviceInstance->HasPresentFences()) {
+        __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
+                            "Swapchain recreation skipped: present fences unavailable");
+        return false;
+    }
+    const TraceSection trace("ZenithVK recreate swapchain");
+    if (!m_vulkanDeviceInstance->waitForSubmittedWork()) {
+        __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG,
+                            "Swapchain recreation could not confirm GPU completion");
+        return false;
+    }
+    if (m_scene && !m_scene->waitForPresentation()) {
+        __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG,
+                            "Swapchain recreation could not confirm presentation retirement");
+        return false;
+    }
+    try {
+        if (!createSwapchainResources()) return false;
+        __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG, "Swapchain recreated");
+        return true;
+    } catch (const std::exception& error) {
+        __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Swapchain recreation failed: %s", error.what());
+        return false;
+    } catch (...) {
+        __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Swapchain recreation failed: unknown exception");
+        return false;
+    }
+}
 
-    // create new scene
-    m_scene = std::make_unique<Scene>(m_vulkanPipelineInstance.get(),
-                                      m_descriptorSetsInstance.get(),
-                                      m_vulkanSwapchainInstance.get(), m_vulkanDeviceInstance.get(),
-                                      m_vulkanCommandBufferInstance.get());
-
-    //EntityID cube = m_scene->newEntity();
-   // m_scene->addComponent<Camera>(cube);
-   // m_scene->addComponent<Transform>(cube);
-   // m_scene->addComponent<Sampler2D>(cube);
-   // m_scene->addComponent<TextureLoader>(cube,
-      //                                   "/data/data/com.mcdev.zenithengine/files/statue.jpg");
-
-    //m_scene->addComponent<MeshManager>(cube);
-    //m_scene->addComponent<CommandEncoder>(cube);
-
-    // new renderable object
-    auto object = std::make_unique<Renderable>(m_vulkanPipelineInstance.get(),
-                                               m_descriptorSetsInstance.get(),
-                                               m_vulkanSwapchainInstance.get(),
-                                               m_vulkanDeviceInstance.get(),
-                                               m_vulkanCommandBufferInstance.get(),
-                                               "/data/data/com.mcdev.zenithengine/files/statue.jpg");
-
-
-    m_scene->addObject({"cube", std::move(object)});
-
+bool ZenithVK::Graphics::Renderer::swapchainNeedsRecreation() {
+    if (!m_vulkanSwapchainInstance) return false;
+    try {
+        return m_vulkanSwapchainInstance->needsRecreation(windowExtent());
+    } catch (const std::exception& error) {
+        __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
+                            "Swapchain capability query failed: %s", error.what());
+        return false;
+    }
 }
 
 void ZenithVK::Graphics::Renderer::renderer() {
     g_frameTime.store(0.0f, std::memory_order_relaxed);
     m_running.store(true);
     m_renderThread = std::thread([this] {
-        using Clock = std::chrono::steady_clock;
-        auto lastFrame = Clock::now();
-        auto lastUpdate = lastFrame;
-        const std::function<void(Scene&)> updateScene = [&lastUpdate](Scene& scene) {
-            const auto now = Clock::now();
-            const float deltaTime = std::chrono::duration<float>(now - lastUpdate).count();
-            lastUpdate = now;
-            scene.GetObject("cube")->GetTransform()->rotate({0.0f, deltaTime * glm::radians(45.0f), 0.0f});
-        };
-
-        while (m_running.load()) {
-            const TraceSection trace("ZenithVK frame");
-            const VkResult frameResult = m_scene->drawScene(m_running, updateScene);
-            if (frameResult == VK_TIMEOUT || frameResult == VK_NOT_READY) {
-                continue;
-            }
-            if (frameResult != VK_SUCCESS && frameResult != VK_SUBOPTIMAL_KHR) {
-                __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Render loop stopped after a frame failure");
-                break;
-            }
-
-            const auto now = Clock::now();
-            g_frameTime.store(std::chrono::duration<float>(now - lastFrame).count(), std::memory_order_relaxed);
-            lastFrame = now;
+        try {
+            if (m_running.load()) initialize();
+            if (m_running.load()) runFrames();
+        } catch (const std::exception& error) {
+            __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Renderer failed: %s", error.what());
+        } catch (...) {
+            __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Renderer failed: unknown exception");
         }
         g_frameTime.store(0.0f, std::memory_order_relaxed);
+        releaseResources();
         m_running.store(false);
     });
 }
 
-ZenithVK::Graphics::Renderer::~Renderer() {
-    const TraceSection trace("ZenithVK teardown");
-    m_running.store(false);
-    if (m_renderThread.joinable()) m_renderThread.join();
+void ZenithVK::Graphics::Renderer::runFrames() {
+    using Clock = std::chrono::steady_clock;
+    constexpr u32 SURFACE_CHECK_INTERVAL = 30;
+    constexpr u32 MAX_SUBOPTIMAL_RECREATIONS = 3;
+    auto lastFrame = Clock::now();
+    auto lastUpdate = lastFrame;
+    u32 framesUntilSurfaceCheck = SURFACE_CHECK_INTERVAL;
+    u32 suboptimalRecreations = 0;
+    bool warnedSuboptimalWithoutFences = false;
+    const std::function<void(Scene&)> updateScene = [&lastUpdate](Scene& scene) {
+        const auto now = Clock::now();
+        const float deltaTime = std::chrono::duration<float>(now - lastUpdate).count();
+        lastUpdate = now;
+        if (auto* object = scene.GetObject("cube")) {
+            object->GetTransform()->rotate({0.0f, deltaTime * glm::radians(45.0f), 0.0f});
+        }
+    };
+    while (m_running.load()) {
+        const TraceSection trace("ZenithVK frame");
+        const VkResult frameResult = m_scene->drawScene(m_running, updateScene);
+        if (frameResult == VK_TIMEOUT || frameResult == VK_NOT_READY) continue;
+        if (frameResult == VK_ERROR_SURFACE_LOST_KHR) {
+            __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
+                                "Render loop stopped after surface loss; the Surface lifecycle owns recovery");
+            break;
+        }
+        if (frameResult == VK_ERROR_OUT_OF_DATE_KHR) {
+            __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG, "Swapchain out of date; recreating");
+            if (!recreateSwapchain()) break;
+            framesUntilSurfaceCheck = SURFACE_CHECK_INTERVAL;
+            suboptimalRecreations = 0;
+            continue;
+        }
+        if (frameResult != VK_SUCCESS && frameResult != VK_SUBOPTIMAL_KHR) {
+            __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Render loop stopped after a frame failure");
+            break;
+        }
 
-    if (m_vulkanDeviceInstance) {
-        Util::logVkResult(m_deviceWaitIdle(m_vulkanDeviceInstance->GetDevice()), "vkDeviceWaitIdle (renderer teardown)");
+        bool recreated = false;
+        if (--framesUntilSurfaceCheck == 0) {
+            framesUntilSurfaceCheck = SURFACE_CHECK_INTERVAL;
+            if (swapchainNeedsRecreation()) {
+                __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG, "Surface capabilities changed; recreating");
+                if (!recreateSwapchain()) break;
+                recreated = true;
+                suboptimalRecreations = 0;
+            }
+        }
+
+        if (!recreated && frameResult == VK_SUBOPTIMAL_KHR) {
+            if (!m_vulkanDeviceInstance->HasPresentFences()) {
+                if (!warnedSuboptimalWithoutFences) {
+                    warnedSuboptimalWithoutFences = true;
+                    __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
+                                        "Swapchain is suboptimal and present fences are unavailable; continuing without recreation");
+                }
+            } else if (suboptimalRecreations < MAX_SUBOPTIMAL_RECREATIONS) {
+                ++suboptimalRecreations;
+                __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
+                                    "Swapchain is suboptimal; recreation %u of %u",
+                                    suboptimalRecreations, MAX_SUBOPTIMAL_RECREATIONS);
+                if (!recreateSwapchain()) break;
+            } else if (suboptimalRecreations == MAX_SUBOPTIMAL_RECREATIONS) {
+                ++suboptimalRecreations;
+                __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
+                                    "Swapchain remains suboptimal after %u recreations; keeping the current chain",
+                                    MAX_SUBOPTIMAL_RECREATIONS);
+            }
+        } else if (!recreated && frameResult == VK_SUCCESS) {
+            suboptimalRecreations = 0;
+        }
+
+        const auto now = Clock::now();
+        g_frameTime.store(std::chrono::duration<float>(now - lastFrame).count(), std::memory_order_relaxed);
+        lastFrame = now;
+    }
+}
+
+void ZenithVK::Graphics::Renderer::releaseResources() noexcept {
+    const TraceSection trace("ZenithVK teardown");
+    bool completionConfirmed = true;
+    if (m_vulkanDeviceInstance && !m_vulkanDeviceInstance->waitForSubmittedWork()) {
+        completionConfirmed = false;
+    }
+    if (completionConfirmed && m_scene && !m_scene->waitForPresentation()) {
+        completionConfirmed = false;
+    }
+    if (!completionConfirmed) {
+        // Vulkan requires every child object to be destroyed before vkDestroyDevice, but a
+        // persistent host failure gives no proof that pending work or the presentation engine has
+        // released this generation. Leaking the device-owned objects is safer than invoking
+        // destruction on resources the GPU may still reference. This is a last-resort path.
+        __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG,
+                            "GPU completion unconfirmed; abandoning Vulkan objects instead of destroying them");
+        (void) m_scene.release();
+        (void) m_vulkanPipelineInstance.release();
+        (void) m_descriptorSetsInstance.release();
+        (void) m_vulkanSwapchainInstance.release();
+        (void) m_vulkanCommandBufferInstance.release();
+        (void) m_vulkanDeviceInstance.release();
+        (void) m_vulkanPhysicalDeviceInstance.release();
+        (void) m_vulkanSurfaceInstance.release();
+        (void) m_vulkanInstance.release();
+        return;
     }
 
     m_scene.reset();
-    m_descriptorSetsInstance.reset();
     m_vulkanPipelineInstance.reset();
-    m_vulkanCommandBufferInstance.reset();
+    m_descriptorSetsInstance.reset();
     m_vulkanSwapchainInstance.reset();
+    m_vulkanCommandBufferInstance.reset();
     m_vulkanDeviceInstance.reset();
     m_vulkanPhysicalDeviceInstance.reset();
     m_vulkanSurfaceInstance.reset();
     m_vulkanInstance.reset();
 }
 
+ZenithVK::Graphics::Renderer::~Renderer() {
+    const TraceSection trace("ZenithVK stop/join");
+    m_running.store(false);
+    if (m_renderThread.joinable()) m_renderThread.join();
+}
 
 extern "C"
 JNIEXPORT jfloat JNICALL

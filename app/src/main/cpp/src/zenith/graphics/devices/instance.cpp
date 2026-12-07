@@ -16,31 +16,10 @@ namespace {
 
     template<typename Property, typename Enumerate>
     std::vector<Property> enumerateProperties(const char* operation, Enumerate enumerate) {
-        constexpr int MAX_ENUMERATION_ATTEMPTS = 3;
-        for (int attempt = 0; attempt < MAX_ENUMERATION_ATTEMPTS; ++attempt) {
-            uint32_t count = 0;
-            VkResult result = enumerate(&count, nullptr);
-            if (result != VK_SUCCESS || count == 0) {
-                ZenithVK::Graphics::Util::logVkResult(result, operation);
-                return {};
-            }
-
-            std::vector<Property> properties(count);
-            result = enumerate(&count, properties.data());
-            if (result == VK_INCOMPLETE) {
-                continue;
-            }
-            if (result != VK_SUCCESS) {
-                ZenithVK::Graphics::Util::logVkResult(result, operation);
-                return {};
-            }
-
-            properties.resize(count);
-            return properties;
-        }
-
-        ZenithVK::Graphics::Util::logVkResult(VK_INCOMPLETE, operation);
-        return {};
+        std::vector<Property> properties;
+        const VkResult result = ZenithVK::Graphics::Util::enumerate(properties, enumerate);
+        ZenithVK::Graphics::Util::logVkResult(result, operation);
+        return properties;
     }
 
     bool hasExtension(const std::vector<VkExtensionProperties>& extensions, const char* name) {
@@ -114,8 +93,9 @@ bool ZenithVK::Graphics::Instance::checkValidationLayerSupport() {
 void ZenithVK::Graphics::Instance::createInstance(bool requestValidation) {
     auto& driver = Driver::GetDriver();
     /* get max version supported by device */
-    u32 apiVersion = 0;
-    driver.m_globalFunctions.g_enumerateInstanceVersion(&apiVersion);
+    if (const auto enumerateVersion = driver.m_globalFunctions.g_enumerateInstanceVersion) {
+        Util::CHECK_VK_RESULT(enumerateVersion(&m_apiVersion), "vkEnumerateInstanceVersion");
+    }
 
     VkApplicationInfo appInfo{};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -123,13 +103,34 @@ void ZenithVK::Graphics::Instance::createInstance(bool requestValidation) {
     appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
     appInfo.pEngineName = "ZenithVK Engine";
     appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
-    appInfo.apiVersion = apiVersion;
+    appInfo.apiVersion = m_apiVersion;
 
     VkInstanceCreateInfo createInfo{};
     createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     createInfo.pApplicationInfo = &appInfo;
 
     std::vector<const char*> extensions(REQUIRED_INSTANCE_EXTENSIONS.begin(), REQUIRED_INSTANCE_EXTENSIONS.end());
+    const auto enumerateExtensions = driver.GetInstanceFunction<PFN_vkEnumerateInstanceExtensionProperties>(
+            VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties");
+    std::vector<VkExtensionProperties> globalExtensions;
+    Util::CHECK_VK_RESULT(Util::enumerate(globalExtensions, [&](u32* count, VkExtensionProperties* data) {
+        return enumerateExtensions(nullptr, count, data);
+    }), "vkEnumerateInstanceExtensionProperties");
+    for (const auto* name : extensions) {
+        if (!hasExtension(globalExtensions, name)) throw std::runtime_error(std::string("Missing WSI extension: ") + name);
+    }
+    if (hasExtension(globalExtensions, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) {
+        m_surfaceMaintenanceKHR = hasExtension(globalExtensions, VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+        m_surfaceMaintenanceEXT = hasExtension(globalExtensions, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+        if (m_surfaceMaintenanceKHR || m_surfaceMaintenanceEXT) {
+            extensions.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+            if (m_surfaceMaintenanceKHR) extensions.push_back(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+            if (m_surfaceMaintenanceEXT) extensions.push_back(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+            m_properties2Extension = hasExtension(globalExtensions, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+            if (m_properties2Extension) extensions.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+        }
+    }
+    const u32 baseExtensionCount = static_cast<u32>(extensions.size());
     bool validationLayerEnabled = requestValidation && checkValidationLayerSupport();
     bool debugUtilsEnabled = false;
     const char* synchronizationExtension = nullptr;
@@ -148,14 +149,7 @@ void ZenithVK::Graphics::Instance::createInstance(bool requestValidation) {
         createInfo.enabledLayerCount = 1;
         createInfo.ppEnabledLayerNames = &VALIDATION_LAYER;
 
-        const auto enumerateExtensions = driver.GetProcAddr<PFN_vkEnumerateInstanceExtensionProperties>(
-                "vkEnumerateInstanceExtensionProperties");
-        if (enumerateExtensions) {
-            const auto globalExtensions = enumerateProperties<VkExtensionProperties>(
-                    "vkEnumerateInstanceExtensionProperties",
-                    [enumerateExtensions](uint32_t* count, VkExtensionProperties* properties) {
-                        return enumerateExtensions(nullptr, count, properties);
-                    });
+        {
             const auto layerExtensions = enumerateProperties<VkExtensionProperties>(
                     "vkEnumerateInstanceExtensionProperties (validation layer)",
                     [enumerateExtensions](uint32_t* count, VkExtensionProperties* properties) {
@@ -204,14 +198,24 @@ void ZenithVK::Graphics::Instance::createInstance(bool requestValidation) {
     VkResult result = create(&createInfo, nullptr, &m_vulkanInstance);
     if (validationLayerEnabled && (result == VK_ERROR_LAYER_NOT_PRESENT || result == VK_ERROR_EXTENSION_NOT_PRESENT)) {
         // Optional diagnostics must not prevent instance creation if a layer or extension became unavailable.
-        Util::logVkResult(result, "vkCreateInstance (with validation); retrying with required extensions only");
+        Util::logVkResult(result, "vkCreateInstance (with validation); retrying without validation");
         validationLayerEnabled = false;
         debugUtilsEnabled = false;
         synchronizationExtension = nullptr;
         createInfo.pNext = nullptr;
         createInfo.enabledLayerCount = 0;
         createInfo.ppEnabledLayerNames = nullptr;
-        createInfo.enabledExtensionCount = static_cast<uint32_t>(REQUIRED_INSTANCE_EXTENSIONS.size());
+        createInfo.enabledExtensionCount = baseExtensionCount;
+        result = create(&createInfo, nullptr, &m_vulkanInstance);
+    }
+    if (result == VK_ERROR_EXTENSION_NOT_PRESENT && baseExtensionCount > REQUIRED_INSTANCE_EXTENSIONS.size()) {
+        // The optional WSI extensions are unusable. Drop their state together with the
+        // validation pNext chain and debug-utils extension so the retry is self-consistent.
+        m_surfaceMaintenanceKHR = m_surfaceMaintenanceEXT = m_properties2Extension = false;
+        debugUtilsEnabled = false;
+        synchronizationExtension = nullptr;
+        createInfo.pNext = nullptr;
+        createInfo.enabledExtensionCount = REQUIRED_INSTANCE_EXTENSIONS.size();
         createInfo.ppEnabledExtensionNames = REQUIRED_INSTANCE_EXTENSIONS.data();
         result = create(&createInfo, nullptr, &m_vulkanInstance);
     }

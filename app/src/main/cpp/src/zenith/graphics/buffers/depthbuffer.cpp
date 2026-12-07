@@ -1,21 +1,16 @@
 #include "depthbuffer.h"
 
+#include "graphics/antialiasing/msaa.h"
 #include "graphics/devices/device.h"
 #include "graphics/renderpass/swapchain.h"
-#include "graphics/antialiasing/msaa.h"
-#include "graphics/util.h"
-#include "graphics/driver.h"
 
-ZenithVK::Graphics::DepthBuffer::DepthBuffer(Device *device, Msaa* aliasingAttachment, Swapchain* swapchain)
-        : m_vulkanDevice(device), m_vulkanSwapChain(swapchain), m_msaaAttachment(aliasingAttachment)
-{
-    m_getPhysicalDeviceFormatProperties = Driver::GetDriver().GetProcAddr<PFN_vkGetPhysicalDeviceFormatProperties>("vkGetPhysicalDeviceFormatProperties");
-    m_createImageView = Driver::GetDriver().GetProcAddr<PFN_vkCreateImageView>("vkCreateImageView");
-    m_destroyImageView = Driver::GetDriver().GetProcAddr<PFN_vkDestroyImageView>("vkDestroyImageView");
-    m_destroyImage = Driver::GetDriver().GetProcAddr<PFN_vkDestroyImage>("vkDestroyImage");
-    m_freeMemory = Driver::GetDriver().GetProcAddr<PFN_vkFreeMemory>("vkFreeMemory");
-
-    createDepthResources();
+ZenithVK::Graphics::DepthBuffer::DepthBuffer(Device* device, Msaa* msaa, Swapchain* swapchain)
+        : m_vulkanDevice(device), m_depthFormat(msaa->GetDepthFormat()) {
+    m_destroyImageView = device->GetDeviceFunction<PFN_vkDestroyImageView>("vkDestroyImageView");
+    m_destroyImage = device->GetDeviceFunction<PFN_vkDestroyImage>("vkDestroyImage");
+    m_freeMemory = device->GetDeviceFunction<PFN_vkFreeMemory>("vkFreeMemory");
+    m_depthImageView = swapchain->createAttachment(m_depthFormat, msaa->GetSamplesCount(),
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, m_depthImage, m_depthImageMemory);
 }
 
 ZenithVK::Graphics::DepthBuffer::~DepthBuffer() {
@@ -23,54 +18,3 @@ ZenithVK::Graphics::DepthBuffer::~DepthBuffer() {
     m_destroyImage(m_vulkanDevice->GetDevice(), m_depthImage, nullptr);
     m_freeMemory(m_vulkanDevice->GetDevice(), m_depthImageMemory, nullptr);
 }
-
-
-void ZenithVK::Graphics::DepthBuffer::createDepthResources() {
-    // find z buffer format first
-     auto findSupportedFormat = [&] (const std::vector<VkFormat>& candidates, VkImageTiling tiling, VkFormatFeatureFlags features) -> VkFormat {
-        for (VkFormat format : candidates) {
-            VkFormatProperties props;
-            m_getPhysicalDeviceFormatProperties(m_vulkanDevice->GetPhysicalDevice(), format, &props);
-
-            if (tiling == VK_IMAGE_TILING_LINEAR && (props.linearTilingFeatures & features) == features) {
-                return format;
-            } else if (tiling == VK_IMAGE_TILING_OPTIMAL && (props.optimalTilingFeatures & features) == features) {
-                return format;
-            }
-        }
-
-        throw std::runtime_error("failed to find supported format!");
-    };
-
-    auto hasStencilComponent = [] (VkFormat format) {
-        return format == VK_FORMAT_D32_SFLOAT_S8_UINT || format == VK_FORMAT_D24_UNORM_S8_UINT;
-    };
-
-    m_depthFormat = findSupportedFormat(
-            {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT},
-            VK_IMAGE_TILING_OPTIMAL,
-            VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT
-    );
-
-    auto swapDetails = m_vulkanSwapChain->GetSwapchainDetails();
-    auto swapChainExtent = swapDetails.extent;
-    m_vulkanSwapChain->createImage(swapChainExtent.width, swapChainExtent.height, m_depthFormat, m_msaaAttachment->GetSamplesCount(), VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, m_depthImage, m_depthImageMemory);
-
-    VkImageViewCreateInfo viewInfo{};
-    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    viewInfo.image = m_depthImage;
-    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    viewInfo.format = m_depthFormat;
-    viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-    viewInfo.subresourceRange.baseMipLevel = 0;
-    viewInfo.subresourceRange.levelCount = 1;
-    viewInfo.subresourceRange.baseArrayLayer = 0;
-    viewInfo.subresourceRange.layerCount = 1;
-
-    Util::CHECK_VK_RESULT(m_createImageView(m_vulkanDevice->GetDevice(), &viewInfo, nullptr, &m_depthImageView), "depth image view", [] () {});
-
-    m_vulkanSwapChain->transitionImageLayout(m_depthImage, m_depthFormat, VK_IMAGE_LAYOUT_UNDEFINED,
-                          VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-
-}
-

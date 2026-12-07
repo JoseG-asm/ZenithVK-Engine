@@ -52,7 +52,7 @@ class ZenithBackendActivity : AppCompatActivity() {
                 width: Int,
                 height: Int
             ) {
-                onSurfaceChanged(holder.surface, format, width, height)
+                onSurfaceChanged(holder.surface, format, width, height, filesDir.absolutePath)
                 running.set(true)
             }
 
@@ -108,7 +108,7 @@ class ZenithBackendActivity : AppCompatActivity() {
     external fun getCurrentFrameTime() : Float
 
     // surface hookup
-    external fun onSurfaceChanged(sfc: Surface, format: Int, width: Int, height: Int)
+    external fun onSurfaceChanged(sfc: Surface, format: Int, width: Int, height: Int, filesDirectory: String)
     external fun onSurfaceCreated(sfc: Surface)
     external fun onSurfaceDestroyed(sfc: Surface)
 }

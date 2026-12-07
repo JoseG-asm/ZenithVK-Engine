@@ -16,25 +16,22 @@ namespace ZenithVK::Graphics {
     public:
         Shader(const std::string &shaderPath, Device *device);
         ~Shader();
+        Shader(const Shader&) = delete;
+        Shader& operator=(const Shader&) = delete;
+        Shader(Shader&&) = delete;
+        Shader& operator=(Shader&&) = delete;
 
         VkShaderModule GetShaderModule() {
             return m_shaderModule;
         }
 
     private:
-        void createShaderModule();
-
         VkShaderModule m_shaderModule{};
         Device *m_vulkanDevice{};
-
-        std::unique_ptr<AssetsManager> m_assetsManager;
-        std::vector<char> m_shaderCode;
-
 
         // functions
         PFN_vkCreateShaderModule m_createShaderModule = nullptr;
         PFN_vkDestroyShaderModule m_destroyShaderModule = nullptr;
-        PFN_vkCmdCopyBuffer m_cmdCopyBuffer = nullptr;
 
     };
 

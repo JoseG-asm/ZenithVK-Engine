@@ -1,108 +1,101 @@
 #include "physical_device.h"
 #include "instance.h"
+
 #include "graphics/driver.h"
-#include "android/surface_android.h"
+#include "graphics/util.h"
 
-ZenithVK::Graphics::PhysicalDevice::PhysicalDevice(VkSurfaceKHR sfc, VkInstance instance, std::vector<const char*> &extensions, VkPhysicalDeviceFeatures *features)
-        : m_androidSurface(sfc), m_vulkanInstance(instance), m_physicalDeviceExtensions(extensions), m_physicalDeviceFeatures(*features) {
-    m_enumeratePhysicalDevices = (PFN_vkEnumeratePhysicalDevices) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(m_vulkanInstance, "vkEnumeratePhysicalDevices");
-    m_getPhysicalDeviceProperties = (PFN_vkGetPhysicalDeviceProperties) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(m_vulkanInstance, "vkGetPhysicalDeviceProperties");
-    m_getPhysicalDeviceFeatures = (PFN_vkGetPhysicalDeviceFeatures) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(m_vulkanInstance, "vkGetPhysicalDeviceFeatures");
-    m_getPhysicalDeviceQueueFamilyProperties = (PFN_vkGetPhysicalDeviceQueueFamilyProperties) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(m_vulkanInstance, "vkGetPhysicalDeviceQueueFamilyProperties");
-    m_getPhysicalDeviceSurfaceSupportKHR = (PFN_vkGetPhysicalDeviceSurfaceSupportKHR) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(m_vulkanInstance, "vkGetPhysicalDeviceSurfaceSupportKHR");
-    m_enumerateDeviceExtensionProperties = (PFN_vkEnumerateDeviceExtensionProperties) Graphics::Driver::GetDriver().m_globalFunctions.g_getInstanceProcAddr(m_vulkanInstance, "vkEnumerateDeviceExtensionProperties");
+#include <algorithm>
+#include <cstring>
 
-    pickPhysicalDevice(m_physicalDevice, &m_physicalDeviceQueues);
+ZenithVK::Graphics::PhysicalDevice::PhysicalDevice(VkSurfaceKHR surface, const Instance& owner)
+        : m_androidSurface(surface), m_vulkanInstance(owner.GetInstance()) {
+    const VkInstance instance = m_vulkanInstance;
+    const auto& driver = Driver::GetDriver();
+    m_enumeratePhysicalDevices = driver.GetInstanceFunction<PFN_vkEnumeratePhysicalDevices>(instance, "vkEnumeratePhysicalDevices");
+    m_getPhysicalDeviceProperties = driver.GetInstanceFunction<PFN_vkGetPhysicalDeviceProperties>(instance, "vkGetPhysicalDeviceProperties");
+    m_getPhysicalDeviceFeatures = driver.GetInstanceFunction<PFN_vkGetPhysicalDeviceFeatures>(instance, "vkGetPhysicalDeviceFeatures");
+    m_getPhysicalDeviceQueueFamilyProperties = driver.GetInstanceFunction<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(instance, "vkGetPhysicalDeviceQueueFamilyProperties");
+    m_getPhysicalDeviceSurfaceSupportKHR = driver.GetInstanceFunction<PFN_vkGetPhysicalDeviceSurfaceSupportKHR>(instance, "vkGetPhysicalDeviceSurfaceSupportKHR");
+    m_getSurfaceFormats = driver.GetInstanceFunction<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>(instance, "vkGetPhysicalDeviceSurfaceFormatsKHR");
+    m_getPresentModes = driver.GetInstanceFunction<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>(instance, "vkGetPhysicalDeviceSurfacePresentModesKHR");
+    m_enumerateDeviceExtensionProperties = driver.GetInstanceFunction<PFN_vkEnumerateDeviceExtensionProperties>(instance, "vkEnumerateDeviceExtensionProperties");
+
+    std::vector<VkPhysicalDevice> devices;
+    Util::CHECK_VK_RESULT(Util::enumerate(devices, [&](u32* count, VkPhysicalDevice* output) {
+        return m_enumeratePhysicalDevices(instance, count, output);
+    }), "vkEnumeratePhysicalDevices");
+    for (VkPhysicalDevice candidate : devices) {
+        if (selectCandidate(candidate, owner)) return;
+    }
+    throw std::runtime_error("No Vulkan device supports graphics and swapchain presentation to this surface");
 }
 
-void ZenithVK::Graphics::PhysicalDevice::pickPhysicalDevice(VkPhysicalDevice &pdev,
-                                                            ZenithVK::Graphics::QueueFamily *queues) {
+bool ZenithVK::Graphics::PhysicalDevice::selectCandidate(VkPhysicalDevice device, const Instance& instance) {
+    std::vector<VkExtensionProperties> extensions;
+    Util::CHECK_VK_RESULT(Util::enumerate(extensions, [&](u32* count, VkExtensionProperties* output) {
+        return m_enumerateDeviceExtensionProperties(device, nullptr, count, output);
+    }), "vkEnumerateDeviceExtensionProperties");
+    const auto hasExtension = [&](const char* name) {
+        return std::ranges::any_of(extensions, [name](const auto& ext) { return std::strcmp(ext.extensionName, name) == 0; });
+    };
+    if (!hasExtension(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) return false;
 
+    u32 familyCount = 0;
+    m_getPhysicalDeviceQueueFamilyProperties(device, &familyCount, nullptr);
+    std::vector<VkQueueFamilyProperties> families(familyCount);
+    m_getPhysicalDeviceQueueFamilyProperties(device, &familyCount, families.data());
+    QueueFamily queues{};
+    for (u32 i = 0; i < familyCount; ++i) {
+        if (!families[i].queueCount) continue;
+        VkBool32 present = VK_FALSE;
+        Util::CHECK_VK_RESULT(m_getPhysicalDeviceSurfaceSupportKHR(device, i, m_androidSurface, &present),
+                              "vkGetPhysicalDeviceSurfaceSupportKHR");
+        const bool graphics = families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT;
+        if (graphics && present) {
+            queues = {i, i};
+            break;
+        }
+        if (graphics && !queues.graphicsFamily) queues.graphicsFamily = i;
+        if (present && !queues.presentationFamily) queues.presentationFamily = i;
+    }
+    if (!queues.isComplete()) return false;
 
-    u32 physicalDevicesCount{0};
+    u32 formats = 0;
+    u32 modes = 0;
+    Util::CHECK_VK_RESULT(m_getSurfaceFormats(device, m_androidSurface, &formats, nullptr),
+                          "vkGetPhysicalDeviceSurfaceFormatsKHR (candidate)");
+    Util::CHECK_VK_RESULT(m_getPresentModes(device, m_androidSurface, &modes, nullptr),
+                          "vkGetPhysicalDeviceSurfacePresentModesKHR (candidate)");
+    if (!formats || !modes) return false;
 
-    m_enumeratePhysicalDevices(m_vulkanInstance, &physicalDevicesCount, nullptr);
-
-    std::vector<VkPhysicalDevice> avaibleDevices(physicalDevicesCount);
-
-    m_enumeratePhysicalDevices(m_vulkanInstance, &physicalDevicesCount,
-         avaibleDevices.data());
-
-    QueueFamily avaibleQueues{};
-    for (u32 i = 0; i < physicalDevicesCount; ++i) {
-        if (isSuitableDevice(avaibleDevices[i], &avaibleQueues)) {
-            pdev = avaibleDevices[i];
-            *queues = avaibleQueues;
+    VkPhysicalDeviceFeatures supported{};
+    m_getPhysicalDeviceFeatures(device, &supported);
+    m_physicalDeviceFeatures.sampleRateShading = supported.sampleRateShading;
+    m_physicalDeviceFeatures.samplerAnisotropy = supported.samplerAnisotropy;
+    m_getPhysicalDeviceProperties(device, &m_properties);
+    const char* extension = nullptr;
+    if (instance.HasSurfaceMaintenanceKHR() && hasExtension(VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)) {
+        extension = VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+    } else if (instance.HasSurfaceMaintenanceEXT() && hasExtension(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)) {
+        extension = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+    }
+    const bool core11 = std::min(instance.GetApiVersion(), m_properties.apiVersion) >= VK_API_VERSION_1_1;
+    if (extension && (core11 || instance.HasProperties2Extension())) {
+        const char* function = core11 ? "vkGetPhysicalDeviceFeatures2" : "vkGetPhysicalDeviceFeatures2KHR";
+        const auto getFeatures2 = Driver::GetDriver().GetInstanceFunction<PFN_vkGetPhysicalDeviceFeatures2>(m_vulkanInstance, function);
+        VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR maintenance{};
+        maintenance.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR;
+        VkPhysicalDeviceFeatures2 features{};
+        features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        features.pNext = &maintenance;
+        getFeatures2(device, &features);
+        if (maintenance.swapchainMaintenance1) {
+            m_presentFenceExtension = extension;
+            m_physicalDeviceExtensions.push_back(extension);
         }
     }
-
+    m_timestampValidBits = families[*queues.graphicsFamily].timestampValidBits;
+    m_physicalDeviceQueues = queues;
+    m_physicalDevice = device;
+    return true;
 }
-
-bool ZenithVK::Graphics::PhysicalDevice::isSuitableDevice(VkPhysicalDevice &pdev,
-                                                          ZenithVK::Graphics::QueueFamily *queues) {
-
-    VkPhysicalDeviceProperties deviceProperties;
-    VkPhysicalDeviceFeatures deviceFeatures;
-
-    m_getPhysicalDeviceProperties(pdev, &deviceProperties);
-    m_getPhysicalDeviceFeatures(pdev, &deviceFeatures);
-
-    /* get family u will wanna use */
-    u32 queueFamilyCount{0};
-    m_getPhysicalDeviceQueueFamilyProperties(pdev, &queueFamilyCount, nullptr);
-
-    std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
-
-    m_getPhysicalDeviceQueueFamilyProperties(pdev, &queueFamilyCount, queueFamilies.data());
-
-    for (u32 i = 0; i < queueFamilyCount; ++i) {
-        auto &queueFamily = queueFamilies[i];
-
-        if (queueFamily.queueFlags & VK_QUEUE_GRAPHICS_BIT) {
-            // get graphics queue and that queue also have transfer support operations
-            queues->graphicsFamily = i;
-        }
-
-        // verify presentation support
-        VkBool32 presentSupport = VK_FALSE;
-        m_getPhysicalDeviceSurfaceSupportKHR(pdev, i, m_androidSurface, &presentSupport);
-
-        if (presentSupport) {
-            queues->presentationFamily = i;
-        }
-
-        if (queues->presentationFamily && presentSupport) {
-            std::cout << "graphics family support presentation on surface" << std::endl;
-        }
-    }
-
-
-
-    u32 extensionsCount = 0;
-    m_enumerateDeviceExtensionProperties(pdev, nullptr, &extensionsCount, nullptr);
-
-    std::vector<VkExtensionProperties> extensions(extensionsCount);
-    m_enumerateDeviceExtensionProperties(pdev, nullptr, &extensionsCount, extensions.data());
-
-
-    for (const auto &required_ext: m_physicalDeviceExtensions) {
-        auto it_found = std::find_if(extensions.begin(), extensions.end(),
-                                     [&](const VkExtensionProperties &ext) {
-                                         return strcmp(ext.extensionName, required_ext) == 0;
-                                     });
-
-        if (it_found == extensions.end())
-            throw std::runtime_error(std::string("Missing required extension: ") + required_ext);
-
-        std::cout << "Device supports required extension: " << required_ext << std::endl;
-    }
-
-    // we wanna use the discretes gpu on the system
-    if (!queues->isComplete())
-        throw std::runtime_error("Failed to find graphics and presentations family!!");
-
-    return queues->isComplete();
-
-}
-
-

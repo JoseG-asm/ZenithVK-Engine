@@ -35,7 +35,8 @@ Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_onSurfaceChanged
                                                                                  jobject sfc,
                                                                                  jint format,
                                                                                  jint width,
-                                                                                 jint height) {
+                                                                                 jint height,
+                                                                                 jstring filesDirectory) {
 
     if (!isCurrentSurface(env, sfc)) {
         return;
@@ -47,7 +48,11 @@ Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_onSurfaceChanged
     }
 
     try {
-        auto engine = std::make_unique<Engine>(g_window.get());
+        const char* chars = env->GetStringUTFChars(filesDirectory, nullptr);
+        if (!chars) return;
+        const auto release = [&](const char* value) { env->ReleaseStringUTFChars(filesDirectory, value); };
+        const std::unique_ptr<const char, decltype(release)> directory(chars, release);
+        auto engine = std::make_unique<Engine>(g_window.get(), directory.get());
         engine->run();
         g_engine = std::move(engine);
     } catch (const std::exception& error) {

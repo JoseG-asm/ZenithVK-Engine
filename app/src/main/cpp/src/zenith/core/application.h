@@ -10,6 +10,7 @@ namespace ZenithVK::Core {
     class IApplication {
     public:
         IApplication() = default;
+        virtual ~IApplication() = default;
 
         virtual void onInitRenderer() = 0;
         virtual void onMainLoop() = 0;
@@ -18,8 +19,8 @@ namespace ZenithVK::Core {
 
     class Application : public IApplication {
     public:
-        explicit Application(ANativeWindow* androidWindow);
-        ~Application();
+        Application(ANativeWindow* androidWindow, const std::string& assetDirectory);
+        ~Application() override;
 
         void onInitRenderer() override;
         void onMainLoop() override;
@@ -27,6 +28,7 @@ namespace ZenithVK::Core {
 
     private:
         ANativeWindow* m_androidNativeWindow;
+        std::string m_assetDirectory;
         std::unique_ptr<Graphics::Renderer> m_renderer;
     };
 }

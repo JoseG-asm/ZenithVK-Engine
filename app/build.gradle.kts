@@ -7,6 +7,9 @@ plugins {
 }
 
 val enableVulkanValidation = providers.gradleProperty("zenithvkVulkanValidation").orNull == "true"
+val enableGpuTiming = providers.gradleProperty("zenithvkGpuTiming").orNull == "true"
+val maxSamples = providers.gradleProperty("zenithvkMaxSamples").getOrElse("64")
+val sampleShading = providers.gradleProperty("zenithvkSampleShading").getOrElse("true").toBooleanStrict()
 
 android {
     ndkVersion = "30.0.16248370"
@@ -35,6 +38,9 @@ android {
                 cmake {
                     val validationOption = if (enableVulkanValidation) "ON" else "OFF"
                     arguments += "-DZENITHVK_ENABLE_VULKAN_VALIDATION=$validationOption"
+                    arguments += "-DZENITHVK_GPU_TIMING=${if (enableGpuTiming) "ON" else "OFF"}"
+                    arguments += "-DZENITHVK_MAX_SAMPLES=$maxSamples"
+                    arguments += "-DZENITHVK_SAMPLE_SHADING=${if (sampleShading) "ON" else "OFF"}"
                 }
             }
         }
@@ -43,6 +49,9 @@ android {
             externalNativeBuild {
                 cmake {
                     arguments += "-DZENITHVK_ENABLE_VULKAN_VALIDATION=OFF"
+                    arguments += "-DZENITHVK_GPU_TIMING=OFF"
+                    arguments += "-DZENITHVK_MAX_SAMPLES=64"
+                    arguments += "-DZENITHVK_SAMPLE_SHADING=ON"
                 }
             }
             isMinifyEnabled = false

@@ -27,72 +27,49 @@ std::vector<ZenithVK::Graphics::Vertex> vertices = {
 ZenithVK::Graphics::Renderable::Renderable(Pipeline *pipeline, DescriptorSet *sets,
                                            Swapchain *swapchain, Device *device,
                                            CommandBuffer *commandBuffer,
-                                           const std::string &texturePath) : m_vulkanDevice(device),
-                                                                             m_vulkanSwapchain(
-                                                                                     swapchain),
-                                                                             m_commandBuffers(
-                                                                                     commandBuffer),
-                                                                             m_staticObjectsPipeline(
-                                                                                     pipeline),
-                                                                             m_objectDescriptorSets(
-                                                                                     sets) {
-    // functions
-    m_cmdBindVertexBuffers = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdBindVertexBuffers>(
-            "vkCmdBindVertexBuffers");
-    m_cmdBindDescriptorSets = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdBindDescriptorSets>(
-            "vkCmdBindDescriptorSets");
-    m_cmdDraw = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCmdDraw>("vkCmdDraw");
-    m_allocateCommandBuffers = Driver::GetDriver().GetProcAddr<PFN_vkAllocateCommandBuffers>(
-            "vkAllocateCommandBuffers");
-    m_beginCommandBuffer = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkBeginCommandBuffer>(
-            "vkBeginCommandBuffer");
-    m_resetCommandBuffer = Graphics::Driver::GetDriver().GetProcAddr<PFN_vkResetCommandBuffer>(
-            "vkResetCommandBuffer");
-    m_freeCommandBuffers = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkFreeCommandBuffers>(
-            "vkFreeCommandBuffers");
-    m_endCommandBuffer = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkEndCommandBuffer>(
-            "vkEndCommandBuffer");
-    m_waitForFences = Driver::GetDriver().GetProcAddr<PFN_vkWaitForFences>("vkWaitForFences");
-    m_resetFences = Driver::GetDriver().GetProcAddr<PFN_vkResetFences>("vkResetFences");
-
-    // create texture
+                                           const std::string &texturePath) : m_vulkanDevice(device) {
     m_textureSampler = std::make_unique<Sampler2D>(device);
-    m_objectTexture = std::make_unique<TextureLoader>(m_vulkanDevice, sets, m_textureSampler.get(),
-                                                      m_vulkanSwapchain, texturePath);
-
-    // tranform matrix
-    m_objectTransform = std::make_unique<Transform>(m_vulkanDevice, m_vulkanSwapchain, m_objectDescriptorSets);
-    m_transformUboBuffer = m_objectTransform->GetUboTransformBuffer();
-
-    // mesh
-    m_mesh = std::make_unique<MeshManager>(m_vulkanDevice, m_commandBuffers, vertices);
-
-    // ubo global mvp descriptor set for camera and texture sampler
-    m_objectCamera = std::make_unique<Camera>(m_vulkanDevice, m_vulkanSwapchain, m_objectDescriptorSets);
-    m_cameraUboBuffer = m_objectCamera->GetUboCameraBuffer();
-
-    m_commandEncoder = std::make_unique<CommandEncoder>(m_mesh.get(), m_objectTexture.get(), m_staticObjectsPipeline, m_objectDescriptorSets, m_commandBuffers, m_vulkanSwapchain, m_vulkanDevice);
+    m_objectTexture = std::make_unique<TextureLoader>(device, sets, m_textureSampler.get(), swapchain, texturePath);
+    m_objectTransform = std::make_unique<Transform>(device, swapchain, sets);
+    m_mesh = std::make_unique<MeshManager>(device, commandBuffer, vertices);
+    m_objectCamera = std::make_unique<Camera>(device, swapchain, sets);
+    m_commandEncoder = std::make_unique<CommandEncoder>(pipeline, commandBuffer, swapchain, device);
 }
 
 
-ZenithVK::Graphics::Renderable::~Renderable() {
-    m_objectCamera.reset();
-    m_objectTransform.reset();
-    m_objectTexture.reset();
-    m_commandEncoder.reset();
-    m_mesh.reset();
+ZenithVK::Graphics::Renderable::~Renderable() = default;
+
+ZenithVK::Graphics::DrawResources ZenithVK::Graphics::Renderable::drawResources() const {
+    return {*m_objectCamera, *m_objectTexture, *m_objectTransform, *m_mesh};
 }
 
+VkCommandBuffer ZenithVK::Graphics::Renderable::prepareDraw(u32 imageIndex) {
+    return m_commandEncoder->prepareDraw(imageIndex, drawResources());
+}
+
+ZenithVK::Graphics::UniformBuffer* ZenithVK::Graphics::Renderable::GetCameraBuffer() {
+    return m_objectCamera->GetUboCameraBuffer();
+}
+
+ZenithVK::Graphics::UniformBuffer* ZenithVK::Graphics::Renderable::GetTransformBuffer() {
+    return m_objectTransform->GetUboTransformBuffer();
+}
 
 void ZenithVK::Graphics::Renderable::recordCommands(u32 imageIndex) {
-    m_commandEncoder->recordCommands(imageIndex);
+    m_commandEncoder->recordCommands(imageIndex, drawResources());
 }
 
 void ZenithVK::Graphics::Renderable::update(u32 imageIndex) {
-    //  m_objectDrawCommands[imageIndex]->dirty = true;
+    m_commandEncoder->invalidate();
 }
 
 void ZenithVK::Graphics::Renderable::SetTransform(std::unique_ptr<Transform> &&transform) {
+    if (!transform) throw std::invalid_argument("A renderable requires a transform");
+    // This ownership-changing API can be called outside Scene's slot tracking.
+    if (!m_vulkanDevice->waitForSubmittedWork()) {
+        throw std::runtime_error("Cannot replace a transform while GPU completion is unconfirmed");
+    }
+    m_commandEncoder->invalidate();
     m_objectTransform = std::move(transform);
 }
 

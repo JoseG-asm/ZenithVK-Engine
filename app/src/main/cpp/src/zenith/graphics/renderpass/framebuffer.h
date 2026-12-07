@@ -15,14 +15,18 @@ namespace ZenithVK::Graphics {
     public:
         Framebuffer(Swapchain* chain, Device* device, DepthBuffer* depthBuffer);
         ~Framebuffer();
+        Framebuffer(const Framebuffer&) = delete;
+        Framebuffer& operator=(const Framebuffer&) = delete;
+        Framebuffer(Framebuffer&&) = delete;
+        Framebuffer& operator=(Framebuffer&&) = delete;
 
-        std::vector<VkFramebuffer>& GetFramebuffers() {
+        const std::vector<VkFramebuffer>& GetFramebuffers() const {
             return m_swapChainFramebuffers;
         }
 
-        void createFramebuffers();
-
     private:
+        void createFramebuffers();
+        void destroyFramebuffers() noexcept;
         Swapchain* m_vulkanSwapChain;
         Device* m_vulkanDevice;
         DepthBuffer* m_vulkanDepthBuffer;

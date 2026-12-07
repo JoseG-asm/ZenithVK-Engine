@@ -5,14 +5,21 @@
 #include "graphics/renderpass/swapchain.h"
 #include "graphics/devices/device.h"
 
-ZenithVK::Graphics::Transform::Transform(Device* device, Swapchain* swapchain, DescriptorSet *descriptorSets) : m_globalDescriptorSets(descriptorSets), m_vulkanDevice(device), m_vulkanSwapChain(swapchain) {
-    m_transformUboBuffer = std::make_unique<Graphics::UniformBuffer>(m_vulkanDevice, m_vulkanSwapChain);
-    m_transformUboBuffer->allocateTransformBuffer();
+ZenithVK::Graphics::Transform::Transform(Device* device, Swapchain* swapchain, DescriptorSet* descriptorSets)
+        : m_globalDescriptorSets(descriptorSets), m_vulkanDevice(device) {
+    rebind(swapchain, descriptorSets);
+}
 
-    // bind to descriptor set
-    m_globalDescriptorSets->bindTransformSets(m_transformUboBuffer.get());
+void ZenithVK::Graphics::Transform::rebind(Swapchain* swapchain, DescriptorSet* descriptors) {
+    auto buffer = std::make_unique<UniformBuffer>(m_vulkanDevice, swapchain);
+    buffer->allocateTransformBuffer();
+    auto sets = descriptors->bindTransformSets(buffer.get());
+    m_globalDescriptorSets->releaseUniformSets(m_sets);
+    m_globalDescriptorSets = descriptors;
+    m_transformUboBuffer = std::move(buffer);
+    m_sets = std::move(sets);
 }
 
 ZenithVK::Graphics::Transform::~Transform() {
-    m_transformUboBuffer.reset();
+    m_globalDescriptorSets->releaseUniformSets(m_sets);
 }

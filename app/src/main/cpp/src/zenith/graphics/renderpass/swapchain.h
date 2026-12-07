@@ -18,17 +18,15 @@ namespace ZenithVK::Graphics {
 
 namespace ZenithVK::Graphics {
 
-    struct SwapchainInfo {
-        VkSurfaceCapabilitiesKHR capabilities;
-
-        std::vector<VkSurfaceFormatKHR> formats;
-        std::vector<VkPresentModeKHR> present_modes;
-    };
-
     struct SwapchainDetails {
         VkSurfaceFormatKHR format;
         VkPresentModeKHR present_mode;
         VkExtent2D extent;
+        VkExtent2D displayExtent;
+        VkSurfaceTransformFlagBitsKHR preTransform;
+        VkCompositeAlphaFlagBitsKHR compositeAlpha;
+        u32 requestedImageCount;
+        glm::mat4 clipTransform{1.0f};
 
         // number of swapchain images ->
         u32 imageCount;
@@ -36,11 +34,16 @@ namespace ZenithVK::Graphics {
 
     class Swapchain {
     public:
-        Swapchain(VkExtent2D* customExtent, Device *device, Android::Surface *surface, CommandBuffer* buffer);
+        Swapchain(VkExtent2D windowExtent, Device* device, Android::Surface* surface, CommandBuffer* buffer,
+                  VkSwapchainKHR oldSwapchain = VK_NULL_HANDLE);
         ~Swapchain();
+        Swapchain(const Swapchain&) = delete;
+        Swapchain& operator=(const Swapchain&) = delete;
+        Swapchain(Swapchain&&) = delete;
+        Swapchain& operator=(Swapchain&&) = delete;
 
         // getters
-        SwapchainDetails &GetSwapchainDetails() {
+        const SwapchainDetails& GetSwapchainDetails() const {
             return m_swapchain_details;
         }
 
@@ -49,9 +52,9 @@ namespace ZenithVK::Graphics {
         }
 
         // get frame buffer for the frame
-        VkFramebuffer GetFrameBuffer(u32 imageIndex) {
-            return m_swapChainFrameBuffers[imageIndex];
-        }
+        VkFramebuffer GetFrameBuffer(u32 imageIndex) const;
+        VkSwapchainKHR GetHandle() const { return m_vulkanSwapChain; }
+        bool needsRecreation(VkExtent2D windowExtent) const;
 
         std::vector<VkImageView> &GetImageViews() {
             return m_swapChainImageViews;
@@ -66,47 +69,40 @@ namespace ZenithVK::Graphics {
 
         [[nodiscard]] VkResult acquireNextImage(VkSemaphore imageAvailable, u64 timeoutNs, u32& imageIndex);
 
-        [[nodiscard]] VkResult queuePresent(VkSemaphore renderFinished, u32 imageIndex);
+        [[nodiscard]] VkResult queuePresent(VkSemaphore renderFinished, u32 imageIndex, VkFence retirementFence);
 
         // helpers to image for now  left here
         void createImage(uint32_t width, uint32_t height, VkFormat format, VkSampleCountFlagBits samples, VkImageTiling tiling, VkImageUsageFlags usage, VkMemoryPropertyFlags properties, VkImage& image, VkDeviceMemory& imageMemory);
 
-        void transitionImageLayout(VkImage image, VkFormat format, VkImageLayout oldLayout,
-                                   VkImageLayout newLayout);
-
-        void copyBufferToImage(VkBuffer buffer, VkImage image, uint32_t width, uint32_t height);
+        VkImageView createImageView(VkImage image, VkFormat format, VkImageAspectFlags aspect);
+        VkImageView createAttachment(VkFormat format, VkSampleCountFlagBits samples, VkImageUsageFlags usage,
+                                     VkImageAspectFlags aspect, VkImage& image, VkDeviceMemory& memory);
+        void uploadTexture(VkBuffer source, VkImage image, u32 width, u32 height);
 
     private:
-        void createSwapchain();
-        void createImageViews();
+        SwapchainDetails selectDetails(VkExtent2D windowExtent) const;
+        void createSwapchain(VkExtent2D windowExtent, VkSwapchainKHR oldSwapchain);
+        void releaseResources() noexcept;
 
         Device *m_vulkanDevice;
         Android::Surface *m_vulkanAndroidSurface;
 
         // swapchain components
-        VkSwapchainKHR m_vulkanSwapChain;
+        VkSwapchainKHR m_vulkanSwapChain = VK_NULL_HANDLE;
         std::vector<VkImage> m_swapChainImages;
         std::vector<VkImageView> m_swapChainImageViews;
 
         // framebuffers per image
         std::unique_ptr<Framebuffer> m_frameBufferFactory;
-        // handle from m_frameBufferFactory
-        std::vector<VkFramebuffer> m_swapChainFrameBuffers;
 
         // render pass creation
         std::unique_ptr<Renderpass> m_targetRenderpassFactory;
 
         // handle from m_targetRenderpassFactory
-        VkRenderPass m_vulkanRenderPass;
-
-        // swapchain info for creation
-        SwapchainInfo m_swapchain_info{};
+        VkRenderPass m_vulkanRenderPass = VK_NULL_HANDLE;
 
         // params of swapchain after creation
         SwapchainDetails m_swapchain_details{};
-
-        /* selected window extent */
-        VkExtent2D* windowExtent;
 
         // command buffer for image transition layout
         CommandBuffer* m_vulkanCommandBuffers;
@@ -123,6 +119,8 @@ namespace ZenithVK::Graphics {
         PFN_vkGetPhysicalDeviceMemoryProperties m_getPhysicalDeviceMemoryProperties = nullptr;
         PFN_vkGetImageMemoryRequirements m_getImageMemoryRequirements = nullptr;
         PFN_vkCreateImage m_createImage = nullptr;
+        PFN_vkDestroyImage m_destroyImage = nullptr;
+        PFN_vkFreeMemory m_freeMemory = nullptr;
         PFN_vkAllocateMemory m_allocateMemory = nullptr;
         PFN_vkCmdPipelineBarrier m_cmdPipelineBarrier = nullptr;
         PFN_vkBindImageMemory m_bindImageMemory = nullptr;

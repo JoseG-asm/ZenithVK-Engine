@@ -17,37 +17,37 @@ namespace ZenithVK::Graphics {
         std::optional<u32> graphicsFamily;
         std::optional<u32> presentationFamily;
 
-        bool isComplete() {
+        bool isComplete() const {
             return graphicsFamily.has_value() && presentationFamily.has_value();
         }
     };
 
     class PhysicalDevice {
     public:
-        explicit PhysicalDevice(VkSurfaceKHR sfc, VkInstance instance,
-                                std::vector<const char*> &extensions,
-                                VkPhysicalDeviceFeatures *features);
+        PhysicalDevice(VkSurfaceKHR surface, const Instance& instance);
 
         VkPhysicalDevice GetPhysicalDevice() {
             return m_physicalDevice;
         }
 
-        QueueFamily &GetQueueIndex() {
+        const QueueFamily& GetQueueIndex() const {
             return m_physicalDeviceQueues;
         }
 
-        std::vector<const char*> GetPhysicalDeviceExtensions() {
+        const std::vector<const char*>& GetPhysicalDeviceExtensions() const {
             return m_physicalDeviceExtensions;
         }
 
-        VkPhysicalDeviceFeatures& GetPhysicalDeviceFeatures() {
+        const VkPhysicalDeviceFeatures& GetPhysicalDeviceFeatures() const {
             return m_physicalDeviceFeatures;
         }
 
-    private:
-        void pickPhysicalDevice(VkPhysicalDevice &pdev, QueueFamily *queues);
+        const VkPhysicalDeviceProperties& GetProperties() const { return m_properties; }
+        u32 GetTimestampValidBits() const { return m_timestampValidBits; }
+        const char* GetPresentFenceExtension() const { return m_presentFenceExtension; }
 
-        bool isSuitableDevice(VkPhysicalDevice &pdev, QueueFamily *queues);
+    private:
+        bool selectCandidate(VkPhysicalDevice device, const Instance& instance);
 
 
         /* contexts */
@@ -57,8 +57,11 @@ namespace ZenithVK::Graphics {
         VkPhysicalDevice m_physicalDevice{};
         QueueFamily m_physicalDeviceQueues;
 
-        std::vector<const char*> m_physicalDeviceExtensions;
-        VkPhysicalDeviceFeatures m_physicalDeviceFeatures;
+        std::vector<const char*> m_physicalDeviceExtensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+        VkPhysicalDeviceFeatures m_physicalDeviceFeatures{};
+        VkPhysicalDeviceProperties m_properties{};
+        u32 m_timestampValidBits = 0;
+        const char* m_presentFenceExtension = nullptr;
 
         // functions
         PFN_vkEnumeratePhysicalDevices m_enumeratePhysicalDevices = nullptr;
@@ -66,6 +69,8 @@ namespace ZenithVK::Graphics {
         PFN_vkGetPhysicalDeviceFeatures m_getPhysicalDeviceFeatures = nullptr;
         PFN_vkGetPhysicalDeviceQueueFamilyProperties m_getPhysicalDeviceQueueFamilyProperties = nullptr;
         PFN_vkGetPhysicalDeviceSurfaceSupportKHR m_getPhysicalDeviceSurfaceSupportKHR = nullptr;
+        PFN_vkGetPhysicalDeviceSurfaceFormatsKHR m_getSurfaceFormats = nullptr;
+        PFN_vkGetPhysicalDeviceSurfacePresentModesKHR m_getPresentModes = nullptr;
         PFN_vkEnumerateDeviceExtensionProperties m_enumerateDeviceExtensionProperties = nullptr;
 
     };

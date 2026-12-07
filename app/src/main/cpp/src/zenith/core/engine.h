@@ -67,15 +67,15 @@ namespace ZenithVK::Core {
     class IEngine {
     public:
         IEngine()  = default;
-        ~IEngine() = default;
+        virtual ~IEngine() = default;
 
         virtual void run() = 0;
     };
 
     class Engine : public IEngine {
     public:
-        Engine(ANativeWindow* androidWindow);
-        ~Engine();
+        Engine(ANativeWindow* androidWindow, const std::string& assetDirectory);
+        ~Engine() override;
 
         void run() override;
 

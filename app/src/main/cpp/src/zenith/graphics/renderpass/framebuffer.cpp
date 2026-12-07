@@ -13,40 +13,50 @@ ZenithVK::Graphics::Framebuffer::Framebuffer(Swapchain *chain, Device *device, D
     m_createFramebuffer = Driver::GetDriver().GetProcAddr<PFN_vkCreateFramebuffer>("vkCreateFramebuffer");
     m_destroyFramebuffer=  Driver::GetDriver().GetProcAddr<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer");
 
-    createFramebuffers();
+    try {
+        createFramebuffers();
+    } catch (...) {
+        destroyFramebuffers();
+        throw;
+    }
 }
 
 
 ZenithVK::Graphics::Framebuffer::~Framebuffer() {
-    for (size_t i = 0; i < m_swapChainFramebuffers.size(); ++i) {
-        m_destroyFramebuffer(m_vulkanDevice->GetDevice(), m_swapChainFramebuffers[i], nullptr);
+    destroyFramebuffers();
+}
+
+void ZenithVK::Graphics::Framebuffer::destroyFramebuffers() noexcept {
+    for (VkFramebuffer framebuffer : m_swapChainFramebuffers) {
+        m_destroyFramebuffer(m_vulkanDevice->GetDevice(), framebuffer, nullptr);
     }
 }
 
 void ZenithVK::Graphics::Framebuffer::createFramebuffers() {
 
     auto imageCount = m_vulkanSwapChain->GetSwapchainDetails().imageCount;
-    m_swapChainFramebuffers.resize(imageCount);
+    m_swapChainFramebuffers.reserve(imageCount);
+    const auto* msaa = m_vulkanSwapChain->GetAntialiasingMethod<Msaa>();
+    const bool multisampled = msaa->GetSamplesCount() != VK_SAMPLE_COUNT_1_BIT;
     for (size_t i = 0; i < imageCount; i++) {
-        std::array<VkImageView, 3> attachments = {m_vulkanSwapChain->GetAntialiasingMethod<Msaa>()->GetColorImageViewMsaa(), m_vulkanDepthBuffer->GetDepthBufferImageView(), m_vulkanSwapChain->GetImageViews()[i]};
+        const VkImageView target = m_vulkanSwapChain->GetImageViews()[i];
+        const std::array attachments{multisampled ? msaa->GetColorImageViewMsaa() : target,
+                                     m_vulkanDepthBuffer->GetDepthBufferImageView(), target};
 
         VkExtent2D swapChainExtent = m_vulkanSwapChain->GetSwapchainDetails().extent;
         VkFramebufferCreateInfo framebufferInfo = {};
         framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
         framebufferInfo.renderPass = m_vulkanSwapChain->GetRenderPass();
-        framebufferInfo.attachmentCount = static_cast<uint32_t>(attachments.size());
+        framebufferInfo.attachmentCount = multisampled ? 3u : 2u;
         framebufferInfo.pAttachments = attachments.data();
         framebufferInfo.width = swapChainExtent.width;
         framebufferInfo.height = swapChainExtent.height;
         framebufferInfo.layers = 1;
 
-        Util::CHECK_VK_RESULT(m_createFramebuffer(
-                m_vulkanDevice->GetDevice(),
-                &framebufferInfo,
-                nullptr,
-                &m_swapChainFramebuffers[i]), "framebuffer", [] () {
-
-        });
+        VkFramebuffer framebuffer = VK_NULL_HANDLE;
+        Util::CHECK_VK_RESULT(m_createFramebuffer(m_vulkanDevice->GetDevice(), &framebufferInfo, nullptr, &framebuffer),
+                              "vkCreateFramebuffer");
+        m_swapChainFramebuffers.push_back(framebuffer);
     }
 
 }

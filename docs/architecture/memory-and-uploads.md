@@ -106,34 +106,31 @@ sequenceDiagram
 
 ### Texture upload
 
-[`TextureLoader::load`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L45-L147) decodes `statue.jpg` with `stbi_load(..., STBI_rgb_alpha)`, validates the decoded size, and stages `width × height × 4` bytes in mapped coherent memory. It frees the decoded CPU pixels after copying them. The destination is a device-local optimal-tiling `VK_FORMAT_R8G8B8A8_SRGB` image with one sample and one mip level.
+[`TextureLoader::load`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L41-L87) decodes `statue.jpg` with `stbi_load(..., STBI_rgb_alpha)`, rejects a failed decode or non-positive dimensions, and stages `width × height × 4` bytes in mapped coherent memory. It frees the decoded CPU pixels after copying them. The destination is a device-local optimal-tiling `VK_FORMAT_R8G8B8A8_SRGB` image with one sample and one mip level.
 
-Source: [texture.cpp, transition, copy, transition, and staging release](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L82-L101).
+Source: [texture.cpp, image creation and upload](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L66-L82).
 
 ```cpp
-m_vulkanSwapChain->transitionImageLayout(
-        m_textureImage, VK_FORMAT_R8G8B8A8_SRGB,
-        VK_IMAGE_LAYOUT_UNDEFINED,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
-);
-
-m_vulkanSwapChain->copyBufferToImage(
-        m_textureStagingBuffer->GetBuffer(),
+m_vulkanSwapChain->createImage(
+        texWidth,
+        texHeight,
+        VK_FORMAT_R8G8B8A8_SRGB,
+        VK_SAMPLE_COUNT_1_BIT,
+        VK_IMAGE_TILING_OPTIMAL,
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
         m_textureImage,
-        static_cast<uint32_t>(texWidth),
-        static_cast<uint32_t>(texHeight)
+        m_textureImageMemory
 );
 
-m_vulkanSwapChain->transitionImageLayout(
-        m_textureImage, VK_FORMAT_R8G8B8A8_SRGB,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-);
-
+m_vulkanSwapChain->uploadTexture(m_textureStagingBuffer->GetBuffer(), m_textureImage, texWidth, texHeight);
 m_textureStagingBuffer.reset();
+m_textureImageView = m_vulkanSwapChain->createImageView(m_textureImage, VK_FORMAT_R8G8B8A8_SRGB,
+                                                        VK_IMAGE_ASPECT_COLOR_BIT);
+rebind(m_vulkanSwapChain, m_textureSetFactory);
 ```
 
-Each helper begins and ends its **own** one-shot command:
+[`Swapchain::uploadTexture`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L284-L310) records both barriers and the copy into a **single** one-shot command and waits once:
 
 | Operation | How it is recorded | Why it exists |
 | --- | --- | --- |
@@ -141,27 +138,23 @@ Each helper begins and ends its **own** one-shot command:
 | Buffer-to-image copy | `vkCmdCopyBufferToImage` with offset zero, row length and image height zero for tightly packed data, the color subresource, and extent covering the decoded image. | Transfers the staged pixels into the image in its device layout. |
 | `TRANSFER_DST_OPTIMAL` → `SHADER_READ_ONLY_OPTIMAL` | `VkImageMemoryBarrier`, `TRANSFER` → `FRAGMENT_SHADER`, `TRANSFER_WRITE` → `SHADER_READ`. | Makes the transfer writes available to fragment sampling and sets the layout described by the texture descriptor. |
 
-The barriers and copy region are in [`Swapchain::transitionImageLayout` and `copyBufferToImage`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L299-L404). A successful sequence includes three host waits. The staging buffer is reset afterward. The loader then creates a view and writes the texture set, as shown in [Descriptors](descriptors-and-shaders.md#writing-descriptors). If view creation or set allocation fails, the constructor path releases the texture handles already acquired. Counting the depth transition and vertex upload, the demo calls the synchronous one-shot path five times before the render thread starts.
+The barriers and copy region are inside `uploadTexture`. A successful sequence includes one host wait. The staging buffer is reset afterward. The loader then creates a view and writes the texture set, as shown in [Descriptors](descriptors-and-shaders.md#writing-descriptors-and-replacing-components). If view creation or set allocation fails, the constructor path releases the texture handles already acquired. Counting the vertex upload, the demo calls the synchronous one-shot path twice before the render thread starts; depth and MSAA images rely on the render pass's initial-layout transition instead of a separate upload.
 
 ```mermaid
 sequenceDiagram
     participant CPU as TextureLoader on CPU
-    participant Cmd as Swapchain helpers and one-shot commands
+    participant Cmd as Swapchain::uploadTexture one-shot command
     participant GPU as Graphics queue and texture image
     CPU->>CPU: decode RGBA pixels and copy into mapped staging
     CPU->>CPU: free decoded pixels
-    CPU->>Cmd: transitionImageLayout to transfer destination
-    Cmd->>GPU: submit image barrier
-    GPU-->>Cmd: fence completion observed by host wait
-    CPU->>Cmd: copyBufferToImage
-    Cmd->>GPU: submit copy from staging
-    GPU-->>Cmd: fence completion observed by host wait
-    CPU->>Cmd: transitionImageLayout to shader read-only
-    Cmd->>GPU: submit transfer-write to shader-read barrier
+    CPU->>Cmd: beginSingleTimeCommands
+    Cmd->>GPU: record barrier to TRANSFER_DST_OPTIMAL, copy, barrier to SHADER_READ_ONLY_OPTIMAL
+    CPU->>Cmd: endSingleTimeCommands
+    Cmd->>GPU: submit the three operations with one fence
     GPU-->>Cmd: fence completion observed by host wait
     CPU->>CPU: release the staging buffer
     alt View creation and set allocation succeed
-        CPU->>CPU: write texture descriptor
+        CPU->>CPU: create view and write texture descriptor
     else View creation or set allocation fails
         CPU->>CPU: release the texture handles already created and throw
     end
@@ -169,7 +162,7 @@ sequenceDiagram
 
 ### Persistent uniform mappings
 
-Camera and transform uniform buffers use a different path. [`UniformBuffer` allocation methods](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L113-L162) create one mapped `HOST_VISIBLE | HOST_COHERENT` buffer per image `i` for each uniform block. `Scene::updateUniforms` writes those ranges after waiting for their last tracked graphics reader and before submitting the next read. The descriptor identity and mapping persist across frames. See [Frame Lifecycle](frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
+Camera and transform uniform buffers use a different path. [`UniformBuffer` allocation methods](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L107-L163) create one mapped `HOST_VISIBLE | HOST_COHERENT` buffer per image `i` for each uniform block. [`CommandEncoder::prepareDraw`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L52-L57) writes the camera and model ranges after the scene has waited for the image's last tracked graphics reader and before the consuming submit. The descriptor identity and mapping persist across frames. See [Frame Lifecycle](frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
 
 ```mermaid
 flowchart LR
@@ -187,7 +180,7 @@ flowchart LR
     Set --> Shader
 ```
 
-An illustrative configuration of three swapchain images gives three camera buffers and three transform buffers for one active renderable, each with its own allocation and mapping. Another object constructs another pair of arrays, separate from the pool's shared descriptor set handles. That distinction explains both memory growth and the set-overwrite issue when increasing the scene size.
+An illustrative configuration of three swapchain images gives three camera buffers and three transform buffers for one active renderable, each with its own allocation and mapping. Another object constructs another pair of arrays and another batch of descriptor sets, so its matrices do not overwrite the first object's bindings. Memory use grows with `R × N` uniform buffers; the descriptor pool budget and free path are described in [Descriptors](descriptors-and-shaders.md#pool-capacity-and-allocation).
 
 ### Release points
 
@@ -195,12 +188,12 @@ An illustrative configuration of three swapchain images gives three camera buffe
 
 | Storage | Source-level release point |
 | --- | --- |
-| Texture staging | Reset by `TextureLoader::load` after the three synchronous one-shot operations. |
+| Texture staging | Reset by `TextureLoader::load` after the single `uploadTexture` submission completes. |
 | Texture view, image, and backing memory | [`TextureLoader::~TextureLoader`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L34-L43) destroys the view, destroys the image, and then frees its memory. A failed view creation or set allocation uses the same cleanup. |
 | Vertex staging and device buffer | [`VertexBuffer::~VertexBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L46-L49) resets the device buffer and then the staging buffer. |
 | Mapped UBOs | [`UniformBuffer::~UniformBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L111) releases through the owned buffer vectors. Teardown does not consult swapchain metadata. |
 
-These points describe where destruction is called. The associated execution must have completed, and recordings that reference the released resources must not be submitted again. See [teardown](engine-lifecycle-and-ownership.md#teardown) and [command cache dependencies](command-buffers.md#what-gets-cached).
+These points describe where destruction is called. The associated execution must have completed, and recordings that reference the released resources must not be submitted again. See [teardown](engine-lifecycle-and-ownership.md#teardown) and [command cache dependencies](command-buffers.md#what-gets-cached-and-when-it-is-invalidated).
 
 ## Vulkan Contract
 
@@ -216,12 +209,12 @@ API references: [VkMemoryRequirements](https://docs.vulkan.org/refpages/latest/r
 
 ## Inferred Intent
 
-Staging lets static draw data use memory suitable for GPU access while the uploads start from memory writable by the CPU. The coherent persistent mappings avoid a map/unmap and transfer submission for small recurring matrix updates. The direct allocation model is simple to inspect and fits the demo; duplicating buffers per image and object increases allocation count and retained memory as content grows. Three synchronous submits make texture setup easy to sequence but put more waits into initialization.
+Staging lets static draw data use memory suitable for GPU access while the uploads start from memory writable by the CPU. The coherent persistent mappings avoid a map/unmap and transfer submission for small recurring matrix updates. The direct allocation model is simple to inspect and fits the demo; duplicating buffers per image and object increases allocation count and retained memory as content grows. The texture upload groups its two barriers and copy into one synchronous submit, so setup has one wait per staging transfer.
 
 ## Known Issues and Validation
 
 - The [vertex visibility](../TECHNICAL_AUDIT.md#5-vertex-upload-has-no-explicit-dependency-for-vertex-fetch) and [mapped uniform ordering](../TECHNICAL_AUDIT.md#2-ubo-writes-occur-after-the-submission-that-reads-them) corrections require Vulkan and native debugger validation. In a fault-injection run, a failed `vkBindBufferMemory` or `vkMapMemory` should unwind startup without reaching a CPU copy for that buffer.
-- The [memory and assets audit](../TECHNICAL_AUDIT.md#5-android-lifecycle-memory-and-assets) still applies to `Swapchain::createImage` rollback and one-shot result handling. `TextureLoader::load` is private and runs during construction; live texture replacement and descriptor recycling still need a lifetime contract.
+- The [memory and assets audit](../TECHNICAL_AUDIT.md#5-android-lifecycle-memory-and-assets) still applies to one-shot result handling and to asset paths that assume the package name. `Swapchain::createImage` and `createAttachment` now release the image, memory, and view they created before rethrowing. `TextureLoader::load` is private and runs during construction; live texture replacement and descriptor recycling still need a device-level lifetime test.
 - [Mobile GPU performance hypotheses](../TECHNICAL_AUDIT.md#6-mobile-gpu-performance-static-facts-and-hypotheses) cover startup waits, staging retention, and per-object allocation cost. Profile CPU decode and I/O separately from GPU transfer and host fence waits. Use Vulkan validation to check resource usage and synchronization; successful copies on one device are not proof of all memory dependencies.
 
 ## Future Considerations

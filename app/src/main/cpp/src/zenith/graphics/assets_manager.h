@@ -5,9 +5,7 @@
 namespace ZenithVK::Graphics {
     class AssetsManager {
     public:
-        AssetsManager();
-
-        std::vector<char> readAssetFile(const std::string& assetPath);
+        static std::vector<u32> readSpirv(const std::string& path);
     };
 }
 

@@ -17,13 +17,8 @@
 ZenithVK::Graphics::TextureLoader::TextureLoader(Device *device, DescriptorSet* descriptorSet, Sampler2D* sampler, Swapchain* swapchain, const std::string& path) : m_vulkanDevice(device), m_vulkanSwapChain(swapchain), m_textureSampler(sampler), m_textureSetFactory(descriptorSet) {
     m_destroyImage = Driver::GetDriver().GetProcAddr<PFN_vkDestroyImage>("vkDestroyImage");
     m_freeMemory = Driver::GetDriver().GetProcAddr<PFN_vkFreeMemory>("vkFreeMemory");
-    m_createImageView = Driver::GetDriver().GetProcAddr<PFN_vkCreateImageView>("vkCreateImageView");
     m_destroyImageView = Driver::GetDriver().GetProcAddr<PFN_vkDestroyImageView>("vkDestroyImageView");
     m_updateDescriptorSets = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets");
-
-    if (!m_destroyImage || !m_freeMemory || !m_createImageView || !m_destroyImageView || !m_updateDescriptorSets) {
-        Util::CHECK_VK_RESULT(VK_ERROR_INITIALIZATION_FAILED, "Resolve texture image and descriptor functions", []() {});
-    }
 
     // create those buffers
     m_textureStagingBuffer = std::make_unique<Buffer>(m_vulkanDevice);
@@ -32,6 +27,7 @@ ZenithVK::Graphics::TextureLoader::TextureLoader(Device *device, DescriptorSet* 
 }
 
 ZenithVK::Graphics::TextureLoader::~TextureLoader() {
+    m_textureSetFactory->releaseTextureSet(m_textureDescriptorSet);
     releaseImage();
 }
 
@@ -48,7 +44,7 @@ void ZenithVK::Graphics::TextureLoader::load(const std::string &texturePath) {
     std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels{
             stbi_load(texturePath.c_str(), &texWidth, &texHeight, nullptr, STBI_rgb_alpha), stbi_image_free};
     if (!pixels || texWidth <= 0 || texHeight <= 0) {
-        throw std::runtime_error("failed to load texture image!");
+        throw std::runtime_error("Failed to decode texture: " + texturePath);
     }
     const VkDeviceSize imageSize = static_cast<VkDeviceSize>(texWidth) * texHeight * STBI_rgb_alpha;
     if (imageSize > std::numeric_limits<std::size_t>::max()) {
@@ -79,50 +75,28 @@ void ZenithVK::Graphics::TextureLoader::load(const std::string &texturePath) {
             m_textureImageMemory
     );
 
-    m_vulkanSwapChain->transitionImageLayout(
-            m_textureImage, VK_FORMAT_R8G8B8A8_SRGB,
-            VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
-    );
-
-    m_vulkanSwapChain->copyBufferToImage(
-            m_textureStagingBuffer->GetBuffer(),
-            m_textureImage,
-            static_cast<uint32_t>(texWidth),
-            static_cast<uint32_t>(texHeight)
-    );
-
-    m_vulkanSwapChain->transitionImageLayout(
-            m_textureImage, VK_FORMAT_R8G8B8A8_SRGB,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-    );
-
-    m_textureStagingBuffer.reset();
-
-    VkImageViewCreateInfo viewInfo{};
-    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    viewInfo.image = m_textureImage;
-    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    viewInfo.format = VK_FORMAT_R8G8B8A8_SRGB;
-    viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    viewInfo.subresourceRange.baseMipLevel = 0;
-    viewInfo.subresourceRange.levelCount = 1;
-    viewInfo.subresourceRange.baseArrayLayer = 0;
-    viewInfo.subresourceRange.layerCount = 1;
-
     try {
-        VkImageView imageView = VK_NULL_HANDLE;
-        const VkResult viewResult = m_createImageView(m_vulkanDevice->GetDevice(), &viewInfo, nullptr, &imageView);
-        if (viewResult != VK_SUCCESS) {
-            Util::CHECK_VK_RESULT(viewResult, "vkCreateImageView (texture)", []() {});
-        }
-        m_textureImageView = imageView;
-        m_textureDescriptorSet = m_textureSetFactory->allocateDescriptorSet();
+        m_vulkanSwapChain->uploadTexture(m_textureStagingBuffer->GetBuffer(), m_textureImage, texWidth, texHeight);
+        m_textureStagingBuffer.reset();
+        m_textureImageView = m_vulkanSwapChain->createImageView(m_textureImage, VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_ASPECT_COLOR_BIT);
+        rebind(m_vulkanSwapChain, m_textureSetFactory);
     } catch (...) {
         releaseImage();
         throw;
     }
+}
+
+void ZenithVK::Graphics::TextureLoader::rebind(Swapchain* swapchain, DescriptorSet* descriptors) {
+    const auto set = descriptors->allocateDescriptorSet();
+    m_textureSetFactory->releaseTextureSet(m_textureDescriptorSet);
+    m_textureSetFactory = descriptors;
+    m_textureDescriptorSet = set;
+    m_vulkanSwapChain = swapchain;
+    bindSampler(m_textureSampler);
+}
+
+void ZenithVK::Graphics::TextureLoader::bindSampler(Sampler2D* sampler) {
+    m_textureSampler = sampler;
     VkDescriptorImageInfo imageInfo{};
     imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     imageInfo.imageView = m_textureImageView;

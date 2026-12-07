@@ -33,7 +33,8 @@ namespace ZenithVK::Graphics {
 namespace ZenithVK::Graphics {
     class Scene {
     public:
-        Scene(Pipeline* pipeline, DescriptorSet* sets, Swapchain* swapchain, Device* device, CommandBuffer* commandBuffer);
+        Scene(Pipeline* pipeline, DescriptorSet* sets, Swapchain* swapchain, Device* device,
+              CommandBuffer* commandBuffer, const std::string& assetDirectory);
         ~Scene();
 
         Scene(const Scene&) = delete;
@@ -43,11 +44,18 @@ namespace ZenithVK::Graphics {
 
         [[nodiscard]] VkResult drawScene(const std::atomic<bool>& running, const std::function<void(Scene&)>& onUpdate);
 
-        void addObject(std::pair<std::string, std::unique_ptr<Renderable>> renderable);
+        // Waits for every pending present fence. Renderer::recreateSwapchain and releaseResources
+        // call this after vkDeviceWaitIdle and before destroying the scene's synchronization
+        // objects; a false result means the caller must keep the whole device generation alive.
+        [[nodiscard]] bool waitForPresentation() noexcept;
 
-        Renderable* GetObject(std::string tag);
+        void addObject(std::pair<std::string, std::unique_ptr<Renderable>> renderable);
+        bool removeObject(const std::string& tag);
+
+        Renderable* GetObject(const std::string& tag);
 
         EntityID newEntity();
+        bool removeEntity(EntityID entityId);
 
         template<class T>
         void addComponent(EntityID entityId, std::variant<std::string, std::vector<Vertex>> optionals = {});
@@ -57,9 +65,21 @@ namespace ZenithVK::Graphics {
         T* GetComponent(EntityID entityId);
 
     private:
+        struct PresentFence {
+            VkFence handle = VK_NULL_HANDLE;
+            bool pending = false;
+        };
+
         VkResult waitForImageSubmission(u32 imageIndex, const std::atomic<bool>& running);
-        void updateUniforms(u32 imageIndex);
-        VkResult abortAcquiredFrame(VkResult result, const char* operation, u32 imageIndex);
+        VkResult preparePresentFence(u32 imageIndex, const std::atomic<bool>& running);
+        void completeSubmission(size_t slot);
+        void prepareDraws(u32 imageIndex);
+        Camera* cameraFor(EntityID id);
+        void waitForDraws();
+        void invalidateEntityDraws();
+        VkResult abortAcquiredFrame(VkResult result, const char* operation, u32 imageIndex,
+                                    const std::atomic<bool>& running);
+        bool retirePresentFence(PresentFence& present) noexcept;
         void destroyFrameSynchronization() noexcept;
 
         // contexts
@@ -77,8 +97,11 @@ namespace ZenithVK::Graphics {
         static const int MAX_FRAMES_IN_FLIGHT = 2; // double buffer
 
         std::vector<VkSemaphore> m_renderFinishedSemaphores; // One per swapchain image.
+        std::vector<PresentFence> m_presentFences;
         VkSemaphore m_imageAvailableSemaphores[MAX_FRAMES_IN_FLIGHT]{};
         VkFence m_inFlightFences[MAX_FRAMES_IN_FLIGHT]{};
+        // Drains an abandoned acquire without touching the slot's in-flight fence.
+        VkFence m_acquireDrainFence = VK_NULL_HANDLE;
         std::optional<u32> m_submittedImages[MAX_FRAMES_IN_FLIGHT]{};
 
         // current frame in process
@@ -87,6 +110,8 @@ namespace ZenithVK::Graphics {
         // ecs system
         std::unique_ptr<Entity> m_entityManager;
         std::vector<EntityID> m_entities;
+        std::optional<EntityID> m_defaultCamera;
+        std::string m_assetDirectory;
 
         // components
         std::unique_ptr<ComponentManager<Transform>> m_transforms;

@@ -24,12 +24,21 @@ namespace ZenithVK::Graphics {
 namespace ZenithVK::Graphics {
     class Renderer {
     public:
-        Renderer(ANativeWindow* window);
+        Renderer(ANativeWindow* window, const std::string& assetDirectory);
         ~Renderer();
 
         void renderer();
 
     private:
+        void initialize();
+        bool createSwapchainResources();
+        bool recreateSwapchain();
+        bool swapchainNeedsRecreation();
+        [[nodiscard]] VkExtent2D windowExtent() const;
+        void runFrames();
+        void releaseResources() noexcept;
+        ANativeWindow* m_window;
+        std::string m_assetDirectory;
         /* vulkan renderer components */
         std::unique_ptr<Instance> m_vulkanInstance;
         std::unique_ptr<Android::Surface> m_vulkanSurfaceInstance;
@@ -44,9 +53,6 @@ namespace ZenithVK::Graphics {
         /* render thread */
         std::thread m_renderThread;
         std::atomic<bool> m_running;
-
-        /* functions helpers */
-        PFN_vkDeviceWaitIdle m_deviceWaitIdle = nullptr;
 
     };
 }

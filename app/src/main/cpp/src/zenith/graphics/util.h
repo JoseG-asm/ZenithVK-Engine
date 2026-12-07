@@ -89,6 +89,35 @@ namespace ZenithVK::Graphics {
             }
         }
 
+        static void CHECK_VK_RESULT(VkResult result, const char* operation) {
+            if (result != VK_SUCCESS) {
+                logVkResult(result, operation);
+                throw std::runtime_error(std::string(operation) + " failed: " + vkResultName(result));
+            }
+        }
+
+        // Retry count/fill races without publishing a partial list.
+        template<class T, class Enumerate>
+        static VkResult enumerate(std::vector<T>& output, Enumerate enumerateItems) {
+            constexpr unsigned MAX_ATTEMPTS = 3;
+            for (unsigned attempt = 0; attempt < MAX_ATTEMPTS; ++attempt) {
+                u32 count = 0;
+                VkResult result = enumerateItems(&count, nullptr);
+                if (result == VK_INCOMPLETE) continue;
+                if (result != VK_SUCCESS) return result;
+                std::vector<T> items(count);
+                if (count) {
+                    result = enumerateItems(&count, items.data());
+                    if (result == VK_INCOMPLETE) continue;
+                    if (result != VK_SUCCESS) return result;
+                    items.resize(count);
+                }
+                output = std::move(items);
+                return VK_SUCCESS;
+            }
+            return VK_INCOMPLETE;
+        }
+
     private:
         static const char* vkResultName(VkResult result) noexcept {
             switch (result) {

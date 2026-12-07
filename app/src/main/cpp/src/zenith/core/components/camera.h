@@ -15,6 +15,8 @@ namespace ZenithVK::Graphics {
     public:
         Camera(Device* device, Swapchain* swapchain, DescriptorSet* descriptorSets);
         ~Camera();
+        VkDescriptorSet GetDescriptorSet(u32 image) const { return m_sets[image]; }
+        void rebind(Swapchain* swapchain, DescriptorSet* descriptors);
 
         // mvp transforms each vertex
         struct alignas(16) UniformBufferObject {
@@ -28,9 +30,9 @@ namespace ZenithVK::Graphics {
 
     private:
         DescriptorSet* m_globalDescriptorSets;
-        Swapchain* m_vulkanSwapChain;
         Device* m_vulkanDevice;
 
         std::unique_ptr<UniformBuffer> m_cameraUboBuffer;
+        std::vector<VkDescriptorSet> m_sets;
     };
 }

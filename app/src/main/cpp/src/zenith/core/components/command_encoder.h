@@ -12,16 +12,31 @@ namespace ZenithVK::Graphics {
     class DescriptorSet;
     class TextureLoader;
     class MeshManager;
+    class Camera;
+    struct Transform;
 }
 
 namespace ZenithVK::Graphics {
+    struct DrawResources {
+        Camera& camera;
+        TextureLoader& texture;
+        Transform& transform;
+        MeshManager& mesh;
+    };
+
     class CommandEncoder {
     public:
-        CommandEncoder(MeshManager* mesh,  TextureLoader* textureLoader, Pipeline* pipeline, DescriptorSet* descriptorSet, CommandBuffer* commandBuffers, Swapchain* swapchain, Device* device);
+        CommandEncoder(Pipeline* pipeline, CommandBuffer* commandBuffers, Swapchain* swapchain, Device* device);
         ~CommandEncoder();
+        CommandEncoder(const CommandEncoder&) = delete;
+        CommandEncoder& operator=(const CommandEncoder&) = delete;
+        CommandEncoder(CommandEncoder&&) = delete;
+        CommandEncoder& operator=(CommandEncoder&&) = delete;
 
         // record command buffers for all frames of swapchain
-        void recordCommands(u32 imageIndex);
+        void recordCommands(u32 imageIndex, const DrawResources& draw);
+        VkCommandBuffer prepareDraw(u32 imageIndex, const DrawResources& draw);
+        void invalidate() noexcept;
 
         VkCommandBuffer GetSecundaryCommandBuffer(u32 index);
 
@@ -32,14 +47,11 @@ namespace ZenithVK::Graphics {
 
 
         // brute data to render in parallel command buffers
-        std::vector<std::unique_ptr<SecondaryCommandBuffer>> m_objectDrawCommands;
+        std::vector<SecondaryCommandBuffer> m_objectDrawCommands;
         std::vector<VkCommandBuffer> m_secondaryCommandBuffers;
 
         // command components
         Pipeline* m_objectPipeline;
-        DescriptorSet* m_objectDescriptorSets;
-        TextureLoader* m_objectTexture;
-        MeshManager* m_objectMesh;
 
         // functions
         PFN_vkCmdBindDescriptorSets m_cmdBindDescriptorSets = nullptr;
@@ -50,8 +62,6 @@ namespace ZenithVK::Graphics {
         PFN_vkEndCommandBuffer m_endCommandBuffer = nullptr;
         PFN_vkBeginCommandBuffer m_beginCommandBuffer = nullptr;
         PFN_vkAllocateCommandBuffers m_allocateCommandBuffers = nullptr;
-        PFN_vkWaitForFences m_waitForFences = nullptr;
-        PFN_vkResetFences m_resetFences = nullptr;
 
     };
 }

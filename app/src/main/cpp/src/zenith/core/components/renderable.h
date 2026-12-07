@@ -17,6 +17,7 @@ namespace ZenithVK::Graphics {
     class DescriptorSet;
     class Sampler2D;
     class CommandEncoder;
+    struct DrawResources;
     class Camera;
     class MeshManager;
 }
@@ -33,13 +34,9 @@ namespace ZenithVK::Graphics {
             return m_objectTransform.get();
         }
 
-        UniformBuffer* GetCameraBuffer() {
-            return m_cameraUboBuffer;
-        }
-
-        UniformBuffer* GetTransformBuffer() {
-            return m_transformUboBuffer;
-        }
+        UniformBuffer* GetCameraBuffer();
+        UniformBuffer* GetTransformBuffer();
+        VkCommandBuffer prepareDraw(u32 imageIndex);
 
         void SetTransform(std::unique_ptr<Transform>&& transform);
 
@@ -50,12 +47,9 @@ namespace ZenithVK::Graphics {
         void update(u32 imageIndex);
 
     private:
+        DrawResources drawResources() const;
         // contexts
         Device* m_vulkanDevice;
-        Swapchain* m_vulkanSwapchain;
-        CommandBuffer* m_commandBuffers;
-        Pipeline* m_staticObjectsPipeline;
-        DescriptorSet* m_objectDescriptorSets;
 
         // object texture
         std::unique_ptr<Sampler2D> m_textureSampler;
@@ -63,27 +57,13 @@ namespace ZenithVK::Graphics {
 
         // transform
         std::unique_ptr<Transform> m_objectTransform;
-        UniformBuffer* m_transformUboBuffer;
 
         std::unique_ptr<Camera> m_objectCamera;
-        UniformBuffer* m_cameraUboBuffer;
 
         // mesh
         std::unique_ptr<MeshManager> m_mesh;
 
         std::unique_ptr<CommandEncoder> m_commandEncoder;
-
-        // functions
-        PFN_vkCmdBindDescriptorSets m_cmdBindDescriptorSets = nullptr;
-        PFN_vkCmdBindVertexBuffers m_cmdBindVertexBuffers = nullptr;
-        PFN_vkResetCommandBuffer m_resetCommandBuffer = nullptr;
-        PFN_vkCmdDraw m_cmdDraw = nullptr;
-        PFN_vkFreeCommandBuffers m_freeCommandBuffers = nullptr;
-        PFN_vkEndCommandBuffer m_endCommandBuffer = nullptr;
-        PFN_vkBeginCommandBuffer m_beginCommandBuffer = nullptr;
-        PFN_vkAllocateCommandBuffers m_allocateCommandBuffers = nullptr;
-        PFN_vkWaitForFences m_waitForFences = nullptr;
-        PFN_vkResetFences m_resetFences = nullptr;
 
     };
 }

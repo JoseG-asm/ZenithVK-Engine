@@ -19,6 +19,10 @@
 #include "graphics/util.h"
 
 #include <exception>
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <thread>
 
 namespace {
     // Return to the render loop periodically so it can observe a stop request.
@@ -31,12 +35,13 @@ ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
                                  ZenithVK::Graphics::DescriptorSet *sets,
                                  ZenithVK::Graphics::Swapchain *swapchain,
                                  ZenithVK::Graphics::Device *device,
-                                 ZenithVK::Graphics::CommandBuffer *commandBuffer) :
+                                 ZenithVK::Graphics::CommandBuffer *commandBuffer,
+                                 const std::string& assetDirectory) :
         m_staticObjectsPipeline(pipeline),
         m_objectDescriptorSets(sets),
         m_vulkanSwapchain(swapchain),
         m_vulkanDevice(device),
-        m_commandBuffers(commandBuffer) {
+        m_commandBuffers(commandBuffer), m_assetDirectory(assetDirectory) {
     // helpers functions first
     m_resetFences = Driver::GetDriver().GetProcAddr<PFN_vkResetFences>("vkResetFences");
     m_waitForFences = Driver::GetDriver().GetProcAddr<PFN_vkWaitForFences>("vkWaitForFences");
@@ -75,6 +80,7 @@ ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
         Util::CHECK_VK_RESULT(VK_ERROR_INITIALIZATION_FAILED, "Create frame synchronization (no swapchain images)", []() {});
     }
     m_renderFinishedSemaphores.resize(imageCount, VK_NULL_HANDLE);
+    if (device->HasPresentFences()) m_presentFences.resize(imageCount);
 
     const auto checkCreation = [this](VkResult result, const char* operation) {
         if (result != VK_SUCCESS) {
@@ -102,11 +108,22 @@ ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
         m_inFlightFences[slot] = inFlightFence;
     }
 
+    // Created signaled: the first abandoned acquire can reset and reuse it immediately.
+    VkFence drainFence = VK_NULL_HANDLE;
+    checkCreation(m_createFence(deviceHandle, &fenceInfo, nullptr, &drainFence), "vkCreateFence (acquire drain)");
+    m_acquireDrainFence = drainFence;
+
     for (VkSemaphore& renderFinished : m_renderFinishedSemaphores) {
         VkSemaphore semaphore = VK_NULL_HANDLE;
         checkCreation(m_createSemaphore(deviceHandle, &semInfo, nullptr, &semaphore),
                       "vkCreateSemaphore (render finished)");
         renderFinished = semaphore;
+    }
+    fenceInfo.flags = 0;
+    for (auto& present : m_presentFences) {
+        VkFence fence = VK_NULL_HANDLE;
+        checkCreation(m_createFence(deviceHandle, &fenceInfo, nullptr, &fence), "vkCreateFence (present)");
+        present.handle = fence;
     }
 }
 
@@ -117,6 +134,16 @@ ZenithVK::Graphics::Scene::~Scene() {
 
 void ZenithVK::Graphics::Scene::destroyFrameSynchronization() noexcept {
     const VkDevice deviceHandle = m_vulkanDevice->GetDevice();
+    // The Renderer confirms presentation retirement before destroying a generation. This loop is
+    // a last-resort fallback for construction failures, where no present can be pending.
+    for (auto& present : m_presentFences) {
+        if (present.pending) retirePresentFence(present);
+    }
+    for (const auto& present : m_presentFences) {
+        if (present.handle != VK_NULL_HANDLE) {
+            m_destroyFence(deviceHandle, present.handle, nullptr);
+        }
+    }
     for (VkSemaphore renderFinished : m_renderFinishedSemaphores) {
         if (renderFinished != VK_NULL_HANDLE) {
             m_destroySemaphore(deviceHandle, renderFinished, nullptr);
@@ -129,6 +156,9 @@ void ZenithVK::Graphics::Scene::destroyFrameSynchronization() noexcept {
         if (m_inFlightFences[slot] != VK_NULL_HANDLE) {
             m_destroyFence(deviceHandle, m_inFlightFences[slot], nullptr);
         }
+    }
+    if (m_acquireDrainFence != VK_NULL_HANDLE) {
+        m_destroyFence(deviceHandle, m_acquireDrainFence, nullptr);
     }
 }
 
@@ -144,11 +174,16 @@ EntityID ZenithVK::Graphics::Scene::newEntity() {
 template<class T>
 void ZenithVK::Graphics::Scene::addComponent(EntityID entityId,
                                              std::variant<std::string, std::vector<Vertex>> optionals) {
+    if (!std::ranges::contains(m_entities, entityId)) throw std::invalid_argument("Entity does not belong to this scene");
+    if (GetComponent<T>(entityId)) waitForDraws();
+    invalidateEntityDraws();
     if constexpr (std::is_same_v<T, Transform>) {
         m_transforms->add(entityId, std::make_unique<Transform>(m_vulkanDevice, m_vulkanSwapchain,
                                                                 m_objectDescriptorSets));
     } else if constexpr (std::is_same_v<T, Sampler2D>) {
-        m_samplers->add(entityId, std::make_unique<Sampler2D>(m_vulkanDevice));
+        auto sampler = std::make_unique<Sampler2D>(m_vulkanDevice);
+        if (auto* texture = m_textures->Get(entityId)) texture->bindSampler(sampler.get());
+        m_samplers->add(entityId, std::move(sampler));
     } else if constexpr (std::is_same_v<T, TextureLoader>) {
         // get sampler of entity to create texture
         auto sampler2d_attached = GetComponent<Sampler2D>(entityId);
@@ -156,15 +191,21 @@ void ZenithVK::Graphics::Scene::addComponent(EntityID entityId,
         if (!sampler2d_attached)
             throw std::runtime_error("No sampler attached to entity to create texture!");
 
-        // if texture component get optional that will be texture path
-        auto texturePath = std::get<std::string>(optionals);
+        const auto* path = std::get_if<std::string>(&optionals);
+        if (!path || path->empty()) throw std::invalid_argument("Texture component requires an asset path");
+        const auto texturePath = std::filesystem::path(m_assetDirectory) / *path;
 
         m_textures->add(entityId,
                         std::make_unique<TextureLoader>(m_vulkanDevice, m_objectDescriptorSets,
                                                         sampler2d_attached, m_vulkanSwapchain,
-                                                        "/data/data/com.mcdev.zenithengine/files/statue.jpg"));
+                                                        texturePath.string()));
     } else if constexpr (std::is_same_v<T, MeshManager>) {
-        std::vector<Vertex> vertices = {
+        if (const auto* vertices = std::get_if<std::vector<Vertex>>(&optionals)) {
+            m_meshes->add(entityId, std::make_unique<MeshManager>(m_vulkanDevice, m_commandBuffers, *vertices));
+            return;
+        }
+        if (!std::get<std::string>(optionals).empty()) throw std::invalid_argument("Mesh component requires vertices");
+        const std::vector<Vertex> vertices = {
                 {{-0.5f, -0.5f, 0.5f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f}},
                 {{0.5f,  -0.5f, 0.5f}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f}},
                 {{-0.5f, 0.5f,  0.5f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}},
@@ -176,36 +217,23 @@ void ZenithVK::Graphics::Scene::addComponent(EntityID entityId,
     } else if constexpr (std::is_same_v<T, Camera>) {
         m_cameras->add(entityId, std::make_unique<Camera>(m_vulkanDevice, m_vulkanSwapchain,
                                                           m_objectDescriptorSets));
+        if (!m_defaultCamera) m_defaultCamera = entityId;
     } else if constexpr (std::is_same_v<T, CommandEncoder>) {
-        // global camera
-        auto g_camera = m_entities[0];
-        auto camera = GetComponent<Camera>(g_camera);
-
-        auto transform = GetComponent<Transform>(entityId);
-        auto mesh = GetComponent<MeshManager>(entityId);
-
-        auto texture = GetComponent<TextureLoader>(entityId);
-        // fallback dummy texture
-        if (texture == nullptr) {
-            m_samplers->add(entityId, std::make_unique<Sampler2D>(m_vulkanDevice));
-
-            auto sampler2d_attached = GetComponent<Sampler2D>(entityId);
-
-            m_textures->add(entityId,
-                            std::make_unique<TextureLoader>(m_vulkanDevice, m_objectDescriptorSets,
-                                                            sampler2d_attached, m_vulkanSwapchain,
-                                                            "/data/data/com.mcdev.zenithengine/files/dummy.jpg"));
-
-            texture = GetComponent<TextureLoader>(entityId);
+        if (!cameraFor(entityId) || !m_transforms->has(entityId) || !m_meshes->has(entityId)) {
+            throw std::invalid_argument("A draw requires a camera, a transform and a mesh");
         }
-
-
-        m_commandEncoders->add(entityId, std::make_unique<CommandEncoder>(mesh, texture,
-                                                                          m_staticObjectsPipeline,
-                                                                          m_objectDescriptorSets,
-                                                                          m_commandBuffers,
-                                                                          m_vulkanSwapchain,
-                                                                          m_vulkanDevice));
+        const bool needsSampler = !m_samplers->has(entityId);
+        const bool needsTexture = !m_textures->has(entityId);
+        try {
+            if (needsSampler) addComponent<Sampler2D>(entityId);
+            if (needsTexture) addComponent<TextureLoader>(entityId, "dummy.jpg");
+            m_commandEncoders->add(entityId, std::make_unique<CommandEncoder>(m_staticObjectsPipeline,
+                    m_commandBuffers, m_vulkanSwapchain, m_vulkanDevice));
+        } catch (...) {
+            if (needsTexture) m_textures->remove(entityId);
+            if (needsSampler) m_samplers->remove(entityId);
+            throw;
+        }
     }
 }
 
@@ -307,7 +335,7 @@ VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
         }
         return waitResult;
     }
-    m_submittedImages[m_currentFrame].reset();
+    completeSubmission(m_currentFrame);
 
     const VkSemaphore imageAvailable = m_imageAvailableSemaphores[m_currentFrame];
     u32 imageIndex = 0;
@@ -319,7 +347,7 @@ VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
         return acquireResult;
     }
     if (imageIndex >= m_renderFinishedSemaphores.size()) {
-        return abortAcquiredFrame(VK_ERROR_INITIALIZATION_FAILED, "Select presentation semaphore", imageIndex);
+        return abortAcquiredFrame(VK_ERROR_INITIALIZATION_FAILED, "Select presentation semaphore", imageIndex, running);
     }
 #if ZENITHVK_ENABLE_VULKAN_VALIDATION
     Util::logVkResult(acquireResult, "vkAcquireNextImageKHR", m_currentFrame, imageIndex);
@@ -328,26 +356,21 @@ VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
     // The acquire semaphore orders GPU access, not host writes to the image's UBOs.
     const VkResult imageWaitResult = waitForImageSubmission(imageIndex, running);
     if (imageWaitResult != VK_SUCCESS) {
-        return abortAcquiredFrame(imageWaitResult, "vkWaitForFences (previous image submission)", imageIndex);
+        return abortAcquiredFrame(imageWaitResult, "vkWaitForFences (previous image submission)", imageIndex, running);
     }
+    const VkResult fenceReady = preparePresentFence(imageIndex, running);
+    if (fenceReady != VK_SUCCESS) return abortAcquiredFrame(fenceReady, "Prepare present fence", imageIndex, running);
     try {
         onUpdate(*this);
-        updateUniforms(imageIndex);
-
-        // Collect secondary command buffers, recording them on a cache miss.
-        m_secondaryBuffersPerFrame.clear();
-        for (auto& [tag, object] : m_renderablesMap) {
-            object->recordCommands(imageIndex);
-            m_secondaryBuffersPerFrame.emplace_back(object->GetSecondaryCommandBuffer(imageIndex));
-        }
+        prepareDraws(imageIndex);
 
         m_commandBuffers->begin(imageIndex, m_secondaryBuffersPerFrame, m_vulkanSwapchain);
         m_commandBuffers->end(imageIndex);
     } catch (const std::exception& error) {
         __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Frame preparation failed: %s", error.what());
-        return abortAcquiredFrame(VK_ERROR_UNKNOWN, "Prepare acquired frame", imageIndex);
+        return abortAcquiredFrame(VK_ERROR_UNKNOWN, "Prepare acquired frame", imageIndex, running);
     } catch (...) {
-        return abortAcquiredFrame(VK_ERROR_UNKNOWN, "Prepare acquired frame", imageIndex);
+        return abortAcquiredFrame(VK_ERROR_UNKNOWN, "Prepare acquired frame", imageIndex, running);
     }
     const VkCommandBuffer commandBuffer = m_commandBuffers->GetCommandBuffer(imageIndex);
     // Waiting on this image's acquire semaphore orders the prior present wait before the next signal.
@@ -356,16 +379,26 @@ VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
     // Leave the slot fence untouched until the frame is ready to submit.
     const VkResult resetResult = m_resetFences(device, 1, &inFlightFence);
     if (resetResult != VK_SUCCESS) {
-        return abortAcquiredFrame(resetResult, "vkResetFences (frame)", imageIndex);
+        return abortAcquiredFrame(resetResult, "vkResetFences (frame)", imageIndex, running);
     }
 
     const VkResult submitResult = m_commandBuffers->submit(commandBuffer, imageAvailable, renderFinished, inFlightFence);
     if (submitResult != VK_SUCCESS) {
-        return abortAcquiredFrame(submitResult, "vkQueueSubmit", imageIndex);
+        // The failed submit may already have consumed the acquire semaphore. Draining it again
+        // could enqueue a second wait and hang the queue. Stop the loop; teardown waits for the
+        // device before destroying the semaphore and the unsignaled fence.
+        Util::logVkResult(submitResult, "vkQueueSubmit", m_currentFrame, imageIndex);
+        return submitResult;
     }
     m_submittedImages[m_currentFrame] = imageIndex;
 
-    const VkResult presentResult = m_vulkanSwapchain->queuePresent(renderFinished, imageIndex);
+    const VkFence presentFence = m_presentFences.empty() ? VK_NULL_HANDLE : m_presentFences[imageIndex].handle;
+    const VkResult presentResult = m_vulkanSwapchain->queuePresent(renderFinished, imageIndex, presentFence);
+    if (presentFence) {
+        // Surface loss and out-of-date reject the image but still enqueue the present queue operations.
+        m_presentFences[imageIndex].pending = presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR ||
+                presentResult == VK_ERROR_OUT_OF_DATE_KHR || presentResult == VK_ERROR_SURFACE_LOST_KHR;
+    }
     if (presentResult != VK_SUCCESS && presentResult != VK_SUBOPTIMAL_KHR) {
         Util::logVkResult(presentResult, "vkQueuePresentKHR", m_currentFrame, imageIndex);
         return presentResult;
@@ -391,37 +424,182 @@ VkResult ZenithVK::Graphics::Scene::waitForImageSubmission(u32 imageIndex, const
         } while (result == VK_TIMEOUT && running.load(std::memory_order_relaxed));
 
         if (result == VK_SUCCESS) {
-            m_submittedImages[slot].reset();
+            completeSubmission(slot);
         }
         return result;
     }
     return VK_SUCCESS;
 }
 
-VkResult ZenithVK::Graphics::Scene::abortAcquiredFrame(VkResult result, const char* operation, u32 imageIndex) {
-    Util::logVkResult(result, operation, m_currentFrame, imageIndex);
-    if (result != VK_ERROR_DEVICE_LOST) {
-        // The acquire signal has no graphics wait. Queue a wait for the teardown device wait to cover.
-        const VkResult cleanupResult = m_commandBuffers->enqueueAcquireWait(m_imageAvailableSemaphores[m_currentFrame]);
-        Util::logVkResult(cleanupResult, "vkQueueSubmit (abandoned acquire)", m_currentFrame, imageIndex);
+void ZenithVK::Graphics::Scene::completeSubmission(size_t slot) {
+#if ZENITHVK_GPU_TIMING
+    if (m_submittedImages[slot]) m_commandBuffers->collectGpuTime(*m_submittedImages[slot]);
+#endif
+    m_submittedImages[slot].reset();
+}
+
+VkResult ZenithVK::Graphics::Scene::preparePresentFence(u32 imageIndex, const std::atomic<bool>& running) {
+    if (m_presentFences.empty()) return VK_SUCCESS;
+    auto& present = m_presentFences[imageIndex];
+    if (!present.pending) return VK_SUCCESS;
+    const VkDevice device = m_vulkanDevice->GetDevice();
+    VkResult result;
+    do {
+        result = m_waitForFences(device, 1, &present.handle, VK_TRUE, FRAME_WAIT_TIMEOUT_NS);
+    } while (result == VK_TIMEOUT && running.load(std::memory_order_relaxed));
+    if (result != VK_SUCCESS) return result;
+    present.pending = false;
+    return m_resetFences(device, 1, &present.handle);
+}
+
+bool ZenithVK::Graphics::Scene::waitForPresentation() noexcept {
+    bool retired = true;
+    for (auto& present : m_presentFences) {
+        if (present.pending && !retirePresentFence(present)) retired = false;
     }
-    return result;
+    return retired;
+}
+
+VkResult ZenithVK::Graphics::Scene::abortAcquiredFrame(VkResult result, const char* operation, u32 imageIndex,
+                                                        const std::atomic<bool>& running) {
+    Util::logVkResult(result, operation, m_currentFrame, imageIndex);
+    if (result == VK_ERROR_DEVICE_LOST) {
+        return result;
+    }
+
+    // The acquire signal has no graphics consumer here. Drain it with the dedicated fence and
+    // wait for completion so the slot's acquire semaphore is unsignaled before it is reused.
+    // Never touch m_inFlightFences here: a failed submit may have left it unsignaled, and
+    // vkResetFences requires a signaled fence.
+    const VkDevice device = m_vulkanDevice->GetDevice();
+    VkResult cleanup = m_waitForFences(device, 1, &m_acquireDrainFence, VK_TRUE, FRAME_WAIT_TIMEOUT_NS);
+    if (cleanup == VK_SUCCESS) cleanup = m_resetFences(device, 1, &m_acquireDrainFence);
+    if (cleanup == VK_SUCCESS) {
+        cleanup = m_commandBuffers->enqueueAcquireWait(m_imageAvailableSemaphores[m_currentFrame],
+                                                       m_acquireDrainFence);
+    }
+    if (cleanup == VK_SUCCESS) {
+        constexpr auto GIVE_UP_AFTER = std::chrono::seconds(2);
+        const auto deadline = std::chrono::steady_clock::now() + GIVE_UP_AFTER;
+        do {
+            cleanup = m_waitForFences(device, 1, &m_acquireDrainFence, VK_TRUE, FRAME_WAIT_TIMEOUT_NS);
+        } while (cleanup == VK_TIMEOUT && running.load(std::memory_order_relaxed) &&
+                 std::chrono::steady_clock::now() < deadline);
+    }
+    Util::logVkResult(cleanup, "Retire abandoned acquire", m_currentFrame, imageIndex);
+    if (cleanup == VK_SUCCESS) return result;
+    // A timeout here means the acquire semaphore may still be signaled. Do not let the render
+    // loop retry the slot with that semaphore.
+    return cleanup == VK_TIMEOUT ? VK_ERROR_UNKNOWN : cleanup;
+}
+
+bool ZenithVK::Graphics::Scene::retirePresentFence(PresentFence& present) noexcept {
+    constexpr auto GIVE_UP_AFTER = std::chrono::seconds(2);
+    const auto deadline = std::chrono::steady_clock::now() + GIVE_UP_AFTER;
+    const VkDevice device = m_vulkanDevice->GetDevice();
+    for (;;) {
+        const VkResult result = m_waitForFences(device, 1, &present.handle, VK_TRUE, FRAME_WAIT_TIMEOUT_NS);
+        if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST) {
+            if (result == VK_ERROR_DEVICE_LOST) {
+                // Device loss terminates presentation work; resource destruction is safe.
+                Util::logVkResult(result, "vkWaitForFences (retire presentation)");
+            }
+            present.pending = false;
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            Util::logVkResult(result, "vkWaitForFences (retire presentation)");
+            return false;
+        }
+    }
 }
 
 void ZenithVK::Graphics::Scene::addObject(
         std::pair<std::string, std::unique_ptr<Renderable>> renderable) {
-    m_renderablesMap[renderable.first] = (std::move(renderable.second));
-
+    if (!renderable.second) throw std::invalid_argument("Cannot add a null renderable");
+    if (m_renderablesMap.contains(renderable.first)) waitForDraws();
+    m_commandBuffers->invalidatePrimaries();
+    m_renderablesMap.insert_or_assign(std::move(renderable.first), std::move(renderable.second));
 }
 
-ZenithVK::Graphics::Renderable *ZenithVK::Graphics::Scene::GetObject(std::string tag) {
-    return m_renderablesMap[tag].get();
+bool ZenithVK::Graphics::Scene::removeObject(const std::string& tag) {
+    const auto it = m_renderablesMap.find(tag);
+    if (it == m_renderablesMap.end()) return false;
+    waitForDraws();
+    m_commandBuffers->invalidatePrimaries();
+    m_renderablesMap.erase(it);
+    return true;
 }
 
-void ZenithVK::Graphics::Scene::updateUniforms(u32 imageIndex) {
-    for (auto& [tag, object] : m_renderablesMap) {
-        object->GetCameraBuffer()->updateCameraBuffer(imageIndex, {1.0f, 2.0f, 2.0f});
-        object->GetTransformBuffer()->updateTransformBuffer(imageIndex, object->GetTransform()->getModelMatrix());
+ZenithVK::Graphics::Renderable* ZenithVK::Graphics::Scene::GetObject(const std::string& tag) {
+    const auto it = m_renderablesMap.find(tag);
+    return it == m_renderablesMap.end() ? nullptr : it->second.get();
+}
+
+ZenithVK::Graphics::Camera* ZenithVK::Graphics::Scene::cameraFor(EntityID id) {
+    if (auto* local = m_cameras->Get(id)) return local;
+    return m_defaultCamera ? m_cameras->Get(*m_defaultCamera) : nullptr;
+}
+
+void ZenithVK::Graphics::Scene::waitForDraws() {
+    for (size_t slot = 0; slot < MAX_FRAMES_IN_FLIGHT; ++slot) {
+        if (!m_submittedImages[slot]) continue;
+        Util::CHECK_VK_RESULT(m_waitForFences(m_vulkanDevice->GetDevice(), 1, &m_inFlightFences[slot], VK_TRUE, UINT64_MAX),
+                              "vkWaitForFences (retire scene resources)");
+        completeSubmission(slot);
+    }
+}
+
+void ZenithVK::Graphics::Scene::invalidateEntityDraws() {
+    m_commandBuffers->invalidatePrimaries();
+    for (EntityID id : m_entities) {
+        if (auto* encoder = m_commandEncoders->Get(id)) encoder->invalidate();
+    }
+}
+
+bool ZenithVK::Graphics::Scene::removeEntity(EntityID id) {
+    const auto it = std::ranges::find(m_entities, id);
+    if (it == m_entities.end()) return false;
+    waitForDraws();
+    invalidateEntityDraws();
+    m_commandEncoders->remove(id);
+    m_textures->remove(id);
+    m_samplers->remove(id);
+    m_meshes->remove(id);
+    m_transforms->remove(id);
+    m_cameras->remove(id);
+    m_entities.erase(it);
+    if (m_defaultCamera == id) {
+        m_defaultCamera.reset();
+        for (EntityID remaining : m_entities) {
+            if (m_cameras->has(remaining)) {
+                m_defaultCamera = remaining;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+void ZenithVK::Graphics::Scene::prepareDraws(u32 imageIndex) {
+    m_secondaryBuffersPerFrame.clear();
+    for (const auto& [tag, object] : m_renderablesMap) {
+        m_secondaryBuffersPerFrame.push_back(object->prepareDraw(imageIndex));
+    }
+    for (EntityID id : m_entities) {
+        auto* encoder = m_commandEncoders->Get(id);
+        if (!encoder) continue;
+        auto* camera = cameraFor(id);
+        auto* texture = m_textures->Get(id);
+        auto* transform = m_transforms->Get(id);
+        auto* mesh = m_meshes->Get(id);
+        if (!camera || !texture || !transform || !mesh) {
+            __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
+                                "Skipping entity draw because a required component is missing");
+            continue;
+        }
+        DrawResources draw{*camera, *texture, *transform, *mesh};
+        m_secondaryBuffersPerFrame.push_back(encoder->prepareDraw(imageIndex, draw));
     }
 }
 

@@ -7,7 +7,6 @@
 ZenithVK::Graphics::Sampler2D::Sampler2D(ZenithVK::Graphics::Device *device) : m_vulkanDevice(device) {
     m_createSampler = Driver::GetDriver().GetProcAddr<PFN_vkCreateSampler>("vkCreateSampler");
     m_destroySampler = Driver::GetDriver().GetProcAddr<PFN_vkDestroySampler>("vkDestroySampler");
-    m_getPhysicalDeviceProperties = Driver::GetDriver().GetProcAddr<PFN_vkGetPhysicalDeviceProperties>("vkGetPhysicalDeviceProperties");
 
     createTextureSampler();
 }
@@ -17,9 +16,6 @@ ZenithVK::Graphics::Sampler2D::~Sampler2D() {
 }
 
 void ZenithVK::Graphics::Sampler2D::createTextureSampler() {
-    VkPhysicalDeviceProperties maxAniso{};
-    m_getPhysicalDeviceProperties(m_vulkanDevice->GetPhysicalDevice(), &maxAniso);
-
     VkSamplerCreateInfo samplerInfo{};
     samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     samplerInfo.magFilter = VK_FILTER_NEAREST;
@@ -27,8 +23,8 @@ void ZenithVK::Graphics::Sampler2D::createTextureSampler() {
     samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    samplerInfo.anisotropyEnable = VK_TRUE;
-    samplerInfo.maxAnisotropy = maxAniso.limits.maxSamplerAnisotropy;
+    samplerInfo.anisotropyEnable = m_vulkanDevice->GetEnabledFeatures().samplerAnisotropy;
+    samplerInfo.maxAnisotropy = samplerInfo.anisotropyEnable ? m_vulkanDevice->GetProperties().limits.maxSamplerAnisotropy : 1.0f;
     samplerInfo.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
     samplerInfo.unnormalizedCoordinates = VK_FALSE;
     samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;

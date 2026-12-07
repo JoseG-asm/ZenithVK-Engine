@@ -36,16 +36,15 @@ namespace ZenithVK::Graphics {
             return m_vulkanPipelineLayout;
         }
 
-        void createGraphicsPipeline(VkShaderModule fragmentShaderModule, VkShaderModule vertexShaderModule);
-
         void bind(VkCommandBuffer cmd);
 
     private:
+        void createGraphicsPipeline(VkShaderModule fragmentShaderModule, VkShaderModule vertexShaderModule);
         Device* m_vulkanDevice;
         Swapchain* m_targetSwapchain;
 
-        VkPipeline m_vulkanPipeline;
-        VkPipelineLayout m_vulkanPipelineLayout;
+        VkPipeline m_vulkanPipeline = VK_NULL_HANDLE;
+        VkPipelineLayout m_vulkanPipelineLayout = VK_NULL_HANDLE;
 
         // descriptors sets
         DescriptorSet* m_uboDescriptorSet;

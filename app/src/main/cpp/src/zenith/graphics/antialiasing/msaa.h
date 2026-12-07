@@ -13,30 +13,35 @@ namespace ZenithVK::Graphics {
     public:
         Msaa(Device* device, Swapchain* swapchain);
         ~Msaa();
+        Msaa(const Msaa&) = delete;
+        Msaa& operator=(const Msaa&) = delete;
+        Msaa(Msaa&&) = delete;
+        Msaa& operator=(Msaa&&) = delete;
 
-        VkImageView GetColorImageViewMsaa() {
+        VkImageView GetColorImageViewMsaa() const {
             return m_colorImageViewMsaa;
         }
 
-        VkSampleCountFlagBits GetSamplesCount() {
+        VkSampleCountFlagBits GetSamplesCount() const {
             return m_maxSamples;
         }
+
+        VkFormat GetDepthFormat() const { return m_depthFormat; }
 
     private:
         Device* m_vulkanDevice;
         Swapchain* m_vulkanSwapChain;
 
         // max samples per pixel
-        VkSampleCountFlagBits m_maxSamples;
+        VkSampleCountFlagBits m_maxSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkFormat m_depthFormat = VK_FORMAT_UNDEFINED;
         void createColorImageMsaa();
 
-        VkImage m_colorImageMsaa;
-        VkDeviceMemory m_colorImageMsaaMemory;
-        VkImageView m_colorImageViewMsaa;
+        VkImage m_colorImageMsaa = VK_NULL_HANDLE;
+        VkDeviceMemory m_colorImageMsaaMemory = VK_NULL_HANDLE;
+        VkImageView m_colorImageViewMsaa = VK_NULL_HANDLE;
 
         // functions
-        PFN_vkGetPhysicalDeviceProperties m_getPhysicalDeviceProperties = nullptr;
-        PFN_vkCreateImageView m_createImageView = nullptr;
         PFN_vkDestroyImageView m_destroyImageView = nullptr;
         PFN_vkDestroyImage m_destroyImage = nullptr;
         PFN_vkFreeMemory m_freeMemory = nullptr;

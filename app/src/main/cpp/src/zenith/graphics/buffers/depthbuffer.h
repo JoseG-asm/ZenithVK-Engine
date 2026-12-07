@@ -15,6 +15,10 @@ namespace ZenithVK::Graphics {
     public:
         DepthBuffer(Device* device, Msaa* aliasingAttachment, Swapchain* swapchain);
         ~DepthBuffer();
+        DepthBuffer(const DepthBuffer&) = delete;
+        DepthBuffer& operator=(const DepthBuffer&) = delete;
+        DepthBuffer(DepthBuffer&&) = delete;
+        DepthBuffer& operator=(DepthBuffer&&) = delete;
 
         VkFormat GetDepthBufferFormat() {
             return m_depthFormat;
@@ -25,21 +29,15 @@ namespace ZenithVK::Graphics {
         }
 
     private:
-        void createDepthResources();
-
         Device* m_vulkanDevice;
-        Swapchain* m_vulkanSwapChain;
-        Msaa* m_msaaAttachment;
 
 
         VkFormat m_depthFormat;
-        VkImage m_depthImage;
-        VkDeviceMemory m_depthImageMemory;
-        VkImageView m_depthImageView;
+        VkImage m_depthImage = VK_NULL_HANDLE;
+        VkDeviceMemory m_depthImageMemory = VK_NULL_HANDLE;
+        VkImageView m_depthImageView = VK_NULL_HANDLE;
 
         // functions
-        PFN_vkGetPhysicalDeviceFormatProperties m_getPhysicalDeviceFormatProperties = nullptr;
-        PFN_vkCreateImageView m_createImageView = nullptr;
         PFN_vkDestroyImageView m_destroyImageView = nullptr;
         PFN_vkDestroyImage m_destroyImage = nullptr;
         PFN_vkFreeMemory m_freeMemory = nullptr;

@@ -1,17 +1,14 @@
 #include "driver.h"
 
 ZenithVK::Graphics::Driver::Driver() {
-    open(VULKAN_PATH.c_str());
+    m_libraryHandle.reset(dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL));
+    if (!m_libraryHandle) throw std::runtime_error("Unable to load Android libvulkan.so");
 
-    m_globalFunctions.g_createInstance = GetProcAddr<PFN_vkCreateInstance>("vkCreateInstance");
-    m_globalFunctions.g_enumerateInstanceVersion = GetProcAddr<PFN_vkEnumerateInstanceVersion>(
-            "vkEnumerateInstanceVersion");
-    m_globalFunctions.g_getInstanceProcAddr = GetProcAddr<PFN_vkGetInstanceProcAddr>(
-            "vkGetInstanceProcAddr");
-    m_globalFunctions.g_enumerateInstanceLayerProperties = GetProcAddr<PFN_vkEnumerateInstanceLayerProperties>(
-            "vkEnumerateInstanceLayerProperties");
-}
-
-ZenithVK::Graphics::Driver::~Driver() {
-    close(m_libraryHandle);
+    m_globalFunctions.g_getInstanceProcAddr = GetProcAddr<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr");
+    m_globalFunctions.g_createInstance = GetInstanceFunction<PFN_vkCreateInstance>(VK_NULL_HANDLE, "vkCreateInstance");
+    m_globalFunctions.g_enumerateInstanceLayerProperties = GetInstanceFunction<PFN_vkEnumerateInstanceLayerProperties>(
+            VK_NULL_HANDLE, "vkEnumerateInstanceLayerProperties");
+    // Absent on a Vulkan 1.0 loader.
+    m_globalFunctions.g_enumerateInstanceVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+            m_globalFunctions.g_getInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceVersion"));
 }

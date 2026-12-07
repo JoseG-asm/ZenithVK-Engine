@@ -20,18 +20,13 @@ namespace ZenithVK::Graphics {
             return m_vertexBuffer.get();
         }
 
-        std::vector<Vertex>& GetVertexData() {
+        const std::vector<Vertex>& GetVertexData() const {
             return m_vertexData;
         }
 
     private:
-        // contexts
-        Device* m_vulkanDevice;
-        CommandBuffer* m_commandBuffers;
-
-        void loadBruteVerticesData();
         // vertex/index buffers
-        std::unique_ptr<VertexBuffer> m_vertexBuffer;
         std::vector<Vertex> m_vertexData;
+        std::unique_ptr<VertexBuffer> m_vertexBuffer;
     };
 }

@@ -21,7 +21,7 @@ These standards apply to first-party C++ code. Required conventions govern new a
 
 ### Vulkan contracts
 
-- Use the existing `Driver` and typed `PFN_vk*` dispatch. Resolve entry points at the appropriate scope and verify required entry points before calling them. Value-initialize Vulkan structs, set `sType` where required, and keep flags, layouts, and bindings explicit. [Sampler2D::createTextureSampler](../app/src/main/cpp/src/zenith/graphics/textures/sampler2d.cpp#L19-L41) illustrates this setup style.
+- Use the existing `Driver` and typed `PFN_vk*` dispatch. Resolve entry points at the appropriate scope and verify required entry points before calling them. Value-initialize Vulkan structs, set `sType` where required, and keep flags, layouts, and bindings explicit. [Sampler2D::createTextureSampler](../app/src/main/cpp/src/zenith/graphics/textures/sampler2d.cpp#L18-L38) illustrates this setup style.
 - Check `VkResult` where the outcome is handled, and use returned handles or indices only when the result makes them valid. Use `Util::CHECK_VK_RESULT` for operations where a non-success result is fatal; handle recoverable acquire and present outcomes in the swapchain flow. Check device requirements and descriptor pool capacity when changing resource creation. Keep C++ exceptions from escaping JNI entry points.
 - Keep frame slots, swapchain image indices, and presentation completion distinct. Write mapped data before submitting work that reads it, and wait for prior use before overwriting it. Track presentation semaphore reuse separately from graphics submission completion. When changing buffer layouts or descriptor bindings, keep the C++ definitions, pipeline layout, and shaders in sync.
 

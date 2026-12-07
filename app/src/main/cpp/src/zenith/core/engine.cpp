@@ -4,8 +4,8 @@
 #include "core/application.h"
 #include "core/log.h"
 
-ZenithVK::Core::Engine::Engine(ANativeWindow* androidWindow) {
-    m_applicationInstance = std::make_unique<Application>(androidWindow);
+ZenithVK::Core::Engine::Engine(ANativeWindow* androidWindow, const std::string& assetDirectory) {
+    m_applicationInstance = std::make_unique<Application>(androidWindow, assetDirectory);
 }
 
 void ZenithVK::Core::Engine::run() {

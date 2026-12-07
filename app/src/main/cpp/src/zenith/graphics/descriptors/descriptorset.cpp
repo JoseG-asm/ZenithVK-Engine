@@ -14,7 +14,7 @@
 #include <utility>
 
 namespace {
-    constexpr u32 TEXTURE_SET_CAPACITY = 50;
+    constexpr u32 DRAW_CAPACITY = 50;
 }
 
 ZenithVK::Graphics::DescriptorSet::DescriptorSet(Device* device, Swapchain* swapchain)
@@ -23,6 +23,7 @@ ZenithVK::Graphics::DescriptorSet::DescriptorSet(Device* device, Swapchain* swap
     m_destroyDescriptorSetLayout = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout");
     m_createDescriptorPool = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool");
     m_allocateDescriptorSets = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets");
+    m_freeDescriptorSets = device->GetDeviceFunction<PFN_vkFreeDescriptorSets>("vkFreeDescriptorSets");
     m_destroyDescriptorPool = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool");
     m_updateDescriptorSets = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets");
 
@@ -80,22 +81,23 @@ VkDescriptorSetLayout ZenithVK::Graphics::DescriptorSet::createDescriptorSetLayo
 }
 
 void ZenithVK::Graphics::DescriptorSet::createDescriptorPool() {
-    constexpr u32 MAX_IMAGE_COUNT = (std::numeric_limits<u32>::max() - TEXTURE_SET_CAPACITY) / 2;
+    constexpr u32 MAX_IMAGE_COUNT = (std::numeric_limits<u32>::max() - DRAW_CAPACITY) / (2 * DRAW_CAPACITY);
     if (m_imageCount == 0 || m_imageCount > MAX_IMAGE_COUNT) {
         Util::CHECK_VK_RESULT(VK_ERROR_INITIALIZATION_FAILED, "Size descriptor pool for swapchain images", []() {});
     }
 
-    // One camera and one transform set per image, plus the texture set budget.
-    const u32 uniformSetCount = 2 * m_imageCount;
+    m_availableUniformSets = 2 * m_imageCount * DRAW_CAPACITY;
+    m_availableTextureSets = DRAW_CAPACITY;
     const std::array<VkDescriptorPoolSize, 2> poolSizes{{
-            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, uniformSetCount},
-            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, TEXTURE_SET_CAPACITY}
+            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, m_availableUniformSets},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, m_availableTextureSets}
     }};
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     poolInfo.poolSizeCount = static_cast<u32>(poolSizes.size());
     poolInfo.pPoolSizes = poolSizes.data();
-    poolInfo.maxSets = uniformSetCount + TEXTURE_SET_CAPACITY;
+    poolInfo.maxSets = m_availableUniformSets + m_availableTextureSets;
+    poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 
     VkDescriptorPool pool = VK_NULL_HANDLE;
     const VkResult result = m_createDescriptorPool(m_vulkanDevice->GetDevice(), &poolInfo, nullptr, &pool);
@@ -106,6 +108,7 @@ void ZenithVK::Graphics::DescriptorSet::createDescriptorPool() {
 }
 
 VkDescriptorSet ZenithVK::Graphics::DescriptorSet::allocateDescriptorSet() {
+    if (!m_availableTextureSets) throw std::runtime_error("Texture descriptor capacity exhausted");
     VkDescriptorSet singleSet = VK_NULL_HANDLE;
 
     VkDescriptorSetAllocateInfo allocInfo{};
@@ -119,25 +122,20 @@ VkDescriptorSet ZenithVK::Graphics::DescriptorSet::allocateDescriptorSet() {
         Util::CHECK_VK_RESULT(result, "vkAllocateDescriptorSets (texture)", []() {});
     }
 
+    --m_availableTextureSets;
     return singleSet;
 }
 
-void ZenithVK::Graphics::DescriptorSet::allocateDescriptorSets() {
-    if (!m_cameraDescriptorSets.empty()) {
-        return;
-    }
-
-    const u32 uniformSetCount = 2 * m_imageCount;
-    std::vector<VkDescriptorSetLayout> layouts(uniformSetCount, m_vulkanTransformDescriptorSetLayout);
-    std::fill_n(layouts.begin(), m_imageCount, m_vulkanCameraDescriptorSetLayout);
-    std::vector<VkDescriptorSet> sets(uniformSetCount);
-    std::vector<VkDescriptorSet> cameraSets(m_imageCount);
-    std::vector<VkDescriptorSet> transformSets(m_imageCount);
+std::vector<VkDescriptorSet> ZenithVK::Graphics::DescriptorSet::bindUniformSets(UniformBuffer* buffers,
+        VkDescriptorSetLayout layout, bool camera) {
+    if (m_imageCount > m_availableUniformSets) throw std::runtime_error("Uniform descriptor capacity exhausted");
+    std::vector<VkDescriptorSetLayout> layouts(m_imageCount, layout);
+    std::vector<VkDescriptorSet> sets(m_imageCount);
 
     VkDescriptorSetAllocateInfo allocInfo{};
     allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     allocInfo.descriptorPool = m_vulkanDescriptorPool;
-    allocInfo.descriptorSetCount = uniformSetCount;
+    allocInfo.descriptorSetCount = m_imageCount;
     allocInfo.pSetLayouts = layouts.data();
 
     // Vulkan rolls back the entire allocation if any set in the batch fails.
@@ -145,64 +143,42 @@ void ZenithVK::Graphics::DescriptorSet::allocateDescriptorSets() {
     if (result != VK_SUCCESS) {
         Util::CHECK_VK_RESULT(result, "vkAllocateDescriptorSets (uniforms)", []() {});
     }
-    std::copy_n(sets.begin(), m_imageCount, cameraSets.begin());
-    std::copy_n(sets.begin() + m_imageCount, m_imageCount, transformSets.begin());
-    m_cameraDescriptorSets = std::move(cameraSets);
-    m_transformDescriptorSets = std::move(transformSets);
+    m_availableUniformSets -= m_imageCount;
+    for (u32 i = 0; i < m_imageCount; ++i) {
+        VkDescriptorBufferInfo buffer{};
+        buffer.buffer = (camera ? buffers->GetUboCameraBuffer(i) : buffers->GetUboTransformBuffer(i))->GetBuffer();
+        buffer.range = camera ? sizeof(Camera::UniformBufferObject) : sizeof(ObjectTransform);
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = sets[i];
+        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        write.descriptorCount = 1;
+        write.pBufferInfo = &buffer;
+        m_updateDescriptorSets(m_vulkanDevice->GetDevice(), 1, &write, 0, nullptr);
+    }
+    return sets;
 }
 
-void
-ZenithVK::Graphics::DescriptorSet::bindCameraSets(UniformBuffer* cameraUbo) {
-    std::vector<VkDescriptorBufferInfo> cameraBufferInfos(m_imageCount);
-    VkWriteDescriptorSet descriptorWrite{};
-
-    for (u32 i = 0; i < m_imageCount; ++i) {
-        cameraBufferInfos[i].buffer = cameraUbo->GetUboCameraBuffer(i)->GetBuffer();
-        cameraBufferInfos[i].offset = 0;
-        cameraBufferInfos[i].range = sizeof(Camera::UniformBufferObject);
-
-        descriptorWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        descriptorWrite.dstSet = m_cameraDescriptorSets[i];
-        descriptorWrite.dstBinding = 0;
-        descriptorWrite.dstArrayElement = 0;
-        descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        descriptorWrite.descriptorCount = 1;
-        descriptorWrite.pBufferInfo = &cameraBufferInfos[i];
-
-        m_updateDescriptorSets(
-                m_vulkanDevice->GetDevice(),
-                1,
-                &descriptorWrite,
-                0,
-                nullptr
-        );
-    }
+std::vector<VkDescriptorSet> ZenithVK::Graphics::DescriptorSet::bindCameraSets(UniformBuffer* cameraUbo) {
+    return bindUniformSets(cameraUbo, m_vulkanCameraDescriptorSetLayout, true);
 }
 
-void ZenithVK::Graphics::DescriptorSet::bindTransformSets(UniformBuffer *transformUbo) {
-    std::vector<VkDescriptorBufferInfo> transformBufferInfos(m_imageCount);
-    VkWriteDescriptorSet descriptorWrite{};
+std::vector<VkDescriptorSet> ZenithVK::Graphics::DescriptorSet::bindTransformSets(UniformBuffer* transformUbo) {
+    return bindUniformSets(transformUbo, m_vulkanTransformDescriptorSetLayout, false);
+}
 
-    for (u32 i = 0; i < m_imageCount; ++i) {
-        transformBufferInfos[i].buffer = transformUbo->GetUboTransformBuffer(i)->GetBuffer();
-        transformBufferInfos[i].offset = 0;
-        transformBufferInfos[i].range = sizeof(ObjectTransform);
+void ZenithVK::Graphics::DescriptorSet::releaseUniformSets(const std::vector<VkDescriptorSet>& sets) noexcept {
+    if (sets.empty()) return;
+    const u32 count = static_cast<u32>(sets.size());
+    const VkResult result = m_freeDescriptorSets(m_vulkanDevice->GetDevice(), m_vulkanDescriptorPool, count, sets.data());
+    if (result == VK_SUCCESS) m_availableUniformSets += count;
+    else Util::logVkResult(result, "vkFreeDescriptorSets (uniforms)");
+}
 
-        descriptorWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        descriptorWrite.dstSet = m_transformDescriptorSets[i];
-        descriptorWrite.dstBinding = 0;
-        descriptorWrite.dstArrayElement = 0;
-        descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        descriptorWrite.descriptorCount = 1;
-        descriptorWrite.pBufferInfo = &transformBufferInfos[i];
-
-        m_updateDescriptorSets(
-                m_vulkanDevice->GetDevice(),
-                1,
-                &descriptorWrite,
-                0,
-                nullptr
-        );
-    }
+void ZenithVK::Graphics::DescriptorSet::releaseTextureSet(VkDescriptorSet set) noexcept {
+    if (!set) return;
+    const VkResult result = m_freeDescriptorSets(m_vulkanDevice->GetDevice(), m_vulkanDescriptorPool, 1, &set);
+    if (result == VK_SUCCESS) ++m_availableTextureSets;
+    else Util::logVkResult(result, "vkFreeDescriptorSets (texture)");
 }
 

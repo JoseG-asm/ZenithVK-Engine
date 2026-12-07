@@ -30,6 +30,7 @@ namespace ZenithVK::Graphics {
     public:
         TextureLoader(Device* device, DescriptorSet* descriptorSet, Sampler2D* sampler, Swapchain* swapchain, const std::string& path);
         ~TextureLoader();
+        void rebind(Swapchain* swapchain, DescriptorSet* descriptors);
 
         TextureLoader(const TextureLoader&) = delete;
         TextureLoader& operator=(const TextureLoader&) = delete;
@@ -37,11 +38,13 @@ namespace ZenithVK::Graphics {
         TextureLoader& operator=(TextureLoader&&) = delete;
 
         // getters
-        VkDescriptorSet& GetTextureDescriptorSet() {
+        VkDescriptorSet GetTextureDescriptorSet() const {
             return m_textureDescriptorSet;
         }
 
     private:
+        friend class Scene;
+        void bindSampler(Sampler2D* sampler);
         void load(const std::string& texturePath);
         void releaseImage() noexcept;
 
@@ -52,7 +55,6 @@ namespace ZenithVK::Graphics {
 
         // texture staging and buffer device real
         std::unique_ptr<Buffer> m_textureStagingBuffer;
-        std::unique_ptr<Buffer> m_textureDeviceBuffer;
 
         // texture image
         VkImage m_textureImage = VK_NULL_HANDLE;
@@ -62,7 +64,6 @@ namespace ZenithVK::Graphics {
         // functions
         PFN_vkDestroyImage m_destroyImage = nullptr;
         PFN_vkFreeMemory m_freeMemory = nullptr;
-        PFN_vkCreateImageView m_createImageView = nullptr;
         PFN_vkDestroyImageView m_destroyImageView = nullptr;
         PFN_vkUpdateDescriptorSets m_updateDescriptorSets = nullptr;
 
