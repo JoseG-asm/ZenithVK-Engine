@@ -114,6 +114,10 @@ set(ZENITH_SOURCES
         src/zenith/graphics/textures/sampler2d.cpp
         src/zenith/graphics/textures/sampler2d.h
 
+        # batched uploads
+        src/zenith/graphics/uploads/uploader.cpp
+        src/zenith/graphics/uploads/uploader.h
+
         #renderer
         src/zenith/graphics/renderer.cpp
         src/zenith/graphics/renderer.h

@@ -9,6 +9,7 @@ namespace ZenithVK::Graphics {
     class Device;
     class Buffer;
     class Swapchain;
+    class Uploader;
 }
 
 namespace ZenithVK::Graphics {
@@ -107,7 +108,7 @@ namespace ZenithVK::Graphics {
         std::vector<std::unique_ptr<Buffer>> uniformCameraBuffers;
         std::vector<std::unique_ptr<Buffer>> uniformTransformBuffers;
 
-        // A camera update costs a lookAt, a perspective and a copy, and prepareDraw used to repeat
+        // A camera update costs a lookAt, a perspective and a copy, and the draw path used to repeat
         // it for every draw and every image even though the camera only changes with the surface.
         // The cached inputs make an unchanged camera a no-op; the buffers are host coherent, so the
         // previous contents remain valid. Both caches are cleared by the allocate methods.
@@ -130,7 +131,8 @@ namespace ZenithVK::Graphics {
 
         void allocateBuffer();
 
-        void copyStagingToDeviceBuffer(CommandBuffer *oneShotCmdBufferToCopy);
+        /// Copies the vertex data into the shared upload batch; flush before the first draw.
+        void upload(Uploader& uploader);
 
         Buffer *GetDeviceBuffer() {
             return m_vertexDeviceBuffer.get();
@@ -140,12 +142,7 @@ namespace ZenithVK::Graphics {
 
         const std::vector<Vertex>& m_verticesReference;
         Device *m_vulkanDevice;
-        std::unique_ptr<Buffer> m_vertexStagingBuffer;
         std::unique_ptr<Buffer> m_vertexDeviceBuffer;
-
-        // functions
-        PFN_vkCmdCopyBuffer m_cmdCopyBuffer = nullptr;
-        PFN_vkCmdPipelineBarrier m_cmdPipelineBarrier = nullptr;
     };
 
 }

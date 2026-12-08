@@ -2,6 +2,8 @@
 
 #include "core/engine.h"
 
+#include <functional>
+
 // forward declarations
 namespace ZenithVK::Graphics {
     class Device;
@@ -16,7 +18,6 @@ namespace ZenithVK::Graphics {
     class UniformBuffer;
     class DescriptorSet;
     class Sampler2D;
-    class CommandEncoder;
     struct DrawResources;
     class Camera;
     class MeshManager;
@@ -28,26 +29,26 @@ namespace ZenithVK::Graphics {
         Renderable(Pipeline* pipeline, DescriptorSet* sets, Swapchain* swapchain, Device* device, CommandBuffer* commandBuffer, const std::string& texturePath);
         ~Renderable();
 
-        VkCommandBuffer GetSecondaryCommandBuffer(u32 imageIndex);
-
         Transform* GetTransform() {
             return m_objectTransform.get();
         }
 
         UniformBuffer* GetCameraBuffer();
         UniformBuffer* GetTransformBuffer();
-        VkCommandBuffer prepareDraw(u32 imageIndex);
+
+        // Writes the camera and model uniforms for the acquired image. Recording itself is
+        // owned by the scene, which batches every draw into one buffer per image.
+        void updateUniforms(u32 imageIndex);
 
         void SetTransform(std::unique_ptr<Transform>&& transform);
 
-        // draw commands
-        void recordCommands(u32 imageIndex);
+        // The scene installs this so replacing the transform can drop its cached recordings.
+        void setInvalidationCallback(std::function<void()> callback);
 
-        // update renderable
-        void update(u32 imageIndex);
+        // Resolves the component handles that a draw needs.
+        DrawResources drawResources() const;
 
     private:
-        DrawResources drawResources() const;
         // contexts
         Device* m_vulkanDevice;
 
@@ -63,7 +64,7 @@ namespace ZenithVK::Graphics {
         // mesh
         std::unique_ptr<MeshManager> m_mesh;
 
-        std::unique_ptr<CommandEncoder> m_commandEncoder;
+        std::function<void()> m_invalidateRecordings;
 
     };
 }

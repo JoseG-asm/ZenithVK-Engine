@@ -39,7 +39,7 @@ void ZenithVK::Core::Application::onCleanup() {
 | 1. Instance and surface | Creates `Instance` with the native Debug opt-in flag and constructs `Android::Surface` from the borrowed window. | A Vulkan instance gives scope to physical-device queries and creates the WSI surface backed by the existing window. The [optional validation configuration](#debug-validation-and-profiling-options) is selected before creating the instance. |
 | 2. Physical device | Enumerates candidates and selects the first one that has `VK_KHR_swapchain`, a graphics queue, a present-capable queue, and non-empty surface format and present-mode lists. It copies the supported sample-rate-shading and sampler-anisotropy features, records the graphics family's timestamp bits, and optionally enables swapchain maintenance1. | Presentation support is queried against the actual surface. A candidate that cannot present is skipped rather than selected optimistically. |
 | 3. Logical device and queues | Creates `Device`, which deduplicates the graphics and present family indices, requests one queue per distinct family, enables only the supported features in the selected feature set, and appends the enabled device extensions. | Queue and feature selection must match what the candidate reported. If optional present fences fail to enable, device creation retries with the required swapchain extension only. |
-| 4. Command wrapper and pool | Constructs `CommandBuffer`, which creates its `CommandPool` and the fence used for one-shot uploads. | The upload and target setup paths use one-shot commands, and the pool must precede per-image primary recordings. |
+| 4. Command wrapper and pool | Constructs `CommandBuffer`, which creates its `CommandPool` and the fence used for one-shot uploads. | Uploads drain through one batched one-shot submit per flush, and the pool must precede per-image primary recordings. |
 | 5. Swapchain and render targets | Passes the current swapchain handle as `oldSwapchain` when recreating and constructs `Swapchain` with the native window extent. `Swapchain` creates images and views, then `Msaa`, `DepthBuffer`, `Renderpass`, and `Framebuffer`. | The actual image count, image extent, format, sample count, render pass, and views are inputs to later allocations and graphics state. See [Render Targets](render-targets-and-pipeline.md). |
 | 6. Per-image command buffers | Calls `createCommandBuffers()` using the established image count. | The actual `N` fixes the number of primary command buffers and timestamp query pairs. |
 | 7. Descriptor layouts and pipeline | Creates `DescriptorSet`, including its layouts and pool, then creates `Pipeline`, loading the two packaged shader modules and forming a pipeline layout. | The pipeline needs the descriptor layouts and compatible render pass; individual descriptor sets are allocated as draw resources are constructed. |
@@ -89,7 +89,7 @@ sequenceDiagram
     R->>D: create Surface, select PhysicalDevice and create Device
     R->>C: create pool and one-shot fence
     R->>S: create swapchain and views, MSAA, depth, render pass, framebuffers
-    S->>C: one-shot texture and vertex uploads
+    S->>C: flush the staged texture and vertex batch in one one-shot submit
     R->>C: allocate per-image primary buffers
     R->>P: create descriptor layouts and pool, then Pipeline
     R->>O: create Scene with slot, image and present synchronization
@@ -207,7 +207,7 @@ flowchart LR
     Renderer -->|"owns"| Swapchain
     Swapchain -->|"owns"| Targets
     Swapchain -.->|"borrows"| Surface
-    Swapchain -.->|"borrows for one-shot copies and transitions"| Commands
+    Swapchain -.->|"borrows for batched copies and transitions"| Commands
     Swapchain -.->|"borrows"| Device
     Renderer -->|"owns"| Descriptors
     Renderer -->|"owns"| Pipeline
@@ -271,7 +271,7 @@ m_vulkanInstance.reset();
 
 `Device::waitForSubmittedWork` retries `vkDeviceWaitIdle` every 50 ms for up to two seconds. A device-loss result counts as completion; any other persistent failure returns false. `Scene::waitForPresentation` retires every pending present fence with a two-second budget per fence; device loss counts as retirement. If either confirmation fails, the renderer intentionally leaks the generation rather than issuing destruction calls the GPU or WSI might still require. The process is about to lose the renderer, and the leak is bounded to that unprovable generation.
 
-[`Scene::~Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L142-L145) clears its live renderables before destroying the per-image and per-slot synchronization objects. Their secondary command buffers are released while the command pool exists. [`Swapchain::~Swapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L101-L112) resets framebuffers, render pass, depth, and MSAA in **that order**, then destroys its swapchain image views and the swapchain. Finally, destroying the device wrapper and surface wrapper releases the logical device and Android surface resources before the instance is reset.
+[`Scene::~Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L144-L147) clears its live renderables before destroying the per-image and per-slot synchronization objects. Their secondary command buffers are released while the command pool exists. [`Swapchain::~Swapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L106-L113) resets framebuffers, render pass, depth, and MSAA in **that order**, then destroys its swapchain image views and the swapchain. Finally, destroying the device wrapper and surface wrapper releases the logical device and Android surface resources before the instance is reset.
 
 ```mermaid
 sequenceDiagram

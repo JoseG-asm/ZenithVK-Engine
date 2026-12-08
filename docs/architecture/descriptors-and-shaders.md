@@ -8,7 +8,7 @@ A descriptor tells a shader which resource a binding refers to. It is not the re
 
 ### The shader interface
 
-The table follows the checked-in GLSL, the descriptor layout creation in [`DescriptorSet`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L35-L48), and the binding order in [`CommandEncoder::recordCommands`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L80-L84).
+The table follows the checked-in GLSL, the descriptor layout creation in [`DescriptorSet`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L35-L48), and the binding order in [`CommandEncoder::appendDraw`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L79-L90).
 
 | Set / binding | Descriptor type and stage | CPU producer | Instance selected at draw | GLSL consumer |
 | --- | --- | --- | --- | --- |
@@ -68,33 +68,33 @@ sequenceDiagram
 
 ### Pool capacity and allocation
 
-[`DescriptorSet::createDescriptorPool`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L83-L108) sizes the pool from the actual swapchain count `N` and a per-draw budget. `DRAW_CAPACITY` is 50. The pool reserves `2 × N × 50` uniform descriptors and 50 combined image/sampler descriptors, with `maxSets` equal to their sum and `VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT` set. The constructor rejects `N = 0` and an image count that would overflow the `u32` counters before creating the pool.
+[`DescriptorSet::createDescriptorPool`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L87-L112) sizes each pool from the actual swapchain count `N` and a per-draw budget. `DRAW_CAPACITY` is 50. One pool reserves `2 × N × 50` uniform descriptors and 50 combined image/sampler descriptors, with `maxSets` equal to their sum and `VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT` set. The constructor rejects `N = 0` and an image count that would overflow the `u32` counters before creating the pool. [`poolWithCapacity`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L114-L123) adds another pool when no existing one has the requested capacity, so the draw path is not capped at the first 50 composed objects; every allocated set is recorded in `m_setPools` with its owning pool so [`releaseUniformSets`/`releaseTextureSet`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L209-L236) free it through the right handle.
 
-Source: [descriptorset.cpp, type and set capacities](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L83-L108).
+Source: [descriptorset.cpp, type and set capacities](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L87-L123).
 
 ```cpp
 constexpr u32 DRAW_CAPACITY = 50;
-m_availableUniformSets = 2 * m_imageCount * DRAW_CAPACITY;
-m_availableTextureSets = DRAW_CAPACITY;
+const u32 uniformSets = 2 * m_imageCount * DRAW_CAPACITY;
+const u32 textureSets = DRAW_CAPACITY;
 const std::array<VkDescriptorPoolSize, 2> poolSizes{{
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, m_availableUniformSets},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, m_availableTextureSets}
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, uniformSets},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, textureSets}
 }};
-poolInfo.maxSets = m_availableUniformSets + m_availableTextureSets;
+poolInfo.maxSets = uniformSets + textureSets;
 poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 ```
 
-[`bindUniformSets`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L129-L160) allocates all `N` sets of one component in a single `vkAllocateDescriptorSets` call and writes each set's buffer range before returning the vector. Vulkan rolls back the whole batch if any set in it fails, so a successful return always carries `N` usable handles. The available-uniform counter is decremented by `N` and restored by `releaseUniformSets` after `vkFreeDescriptorSets` succeeds. [`allocateDescriptorSet`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L110-L127) performs the individual texture allocation, rejects an exhausted capacity before calling Vulkan, and decrements the texture counter. [`releaseTextureSet`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L178-L183) frees one set and restores the counter on success.
+[`bindUniformSets`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L157-L199) allocates all `N` sets of one component in a single `vkAllocateDescriptorSets` call and writes each set's buffer range before returning the vector. Vulkan rolls back the whole batch if any set in it fails, so a successful return always carries `N` usable handles. The owning pool's uniform counter is decremented by `N` and restored by `releaseUniformSets` after `vkFreeDescriptorSets` succeeds. [`allocateDescriptorSet`](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L132-L155) performs the individual texture allocation and decrements that pool's texture counter. A failed allocation that reports `VK_ERROR_OUT_OF_POOL_MEMORY` or `VK_ERROR_FRAGMENTED_POOL` retires the pool's counters and retries once against a fresh pool before the result is treated as fatal.
 
-For an illustrative `N = 3` and one active `Renderable`, the scene uses six uniform sets, one texture set, and six uniform descriptors; the pool is sized for 300 uniform sets, 50 texture sets, and 350 total sets. With `R` independently bound objects the steady-state uniform use is `2 × R × N` sets and texture use is up to `R`. The counters make an exhausted capacity a host-side error instead of an allocation failure after the scene has started recording.
+For an illustrative `N = 3` and one active `Renderable`, the scene uses six uniform sets, one texture set, and six uniform descriptors; one pool is sized for 300 uniform sets, 50 texture sets, and 350 total sets. With `R` independently bound objects the steady-state uniform use is `2 × R × N` sets and texture use is up to `R`, distributed over as many pools as the draw budget requires.
 
 ### Writing descriptors and replacing components
 
 1. [`Transform::Transform`](../../app/src/main/cpp/src/zenith/core/components/transform.cpp#L8-L21) and [`Camera::Camera`](../../app/src/main/cpp/src/zenith/core/components/camera.cpp#L9-L22) allocate UBO storage for every swapchain image, then call `bindTransformSets` or `bindCameraSets`. The allocation of a set instance and the allocation of a `VkBuffer` are independent.
 2. `rebind` builds the new UBO and the new set batch first, then releases the old sets and swaps the owners. If allocation throws, the component keeps its previous buffer and set handles. This is the path used when a scene or swapchain generation is replaced.
-3. [`TextureLoader::rebind`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L89-L96) allocates one set from the new descriptor wrapper, releases the previous set, stores the new factory and swapchain, and rewrites the combined-image-sampler descriptor through `bindSampler`. The image and view stay owned by the loader.
+3. [`TextureLoader::rebind`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L83-L91) allocates one set from the new descriptor wrapper, releases the previous set, stores the new factory and swapchain, and rewrites the combined-image-sampler descriptor through `bindSampler`. The image and view stay owned by the loader.
 4. For each `i`, the write records a `VkDescriptorBufferInfo` with offset 0 and a range of the backing struct's size, or a `VkDescriptorImageInfo` with `SHADER_READ_ONLY_OPTIMAL`, the image view, and the sampler. The write creates references; it does not initialize the contents or extend the resources' lifetime.
-5. `Scene` waits for pending graphics use of image `i`, then [`CommandEncoder::prepareDraw`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L52-L57) updates the camera and model buffers for `i` — skipping the write when the eye, aspect and `clipTransform` are unchanged or when the model matrix is byte-identical — and records the draw. No descriptor rewrite or command re-recording is required merely to change the matrix bytes. See [frame ordering](frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
+5. `Scene` waits for pending graphics use of image `i`, then [`Scene::prepareDraws`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L614-L642) publishes each object's camera and model buffers for `i` through [`Renderable::updateUniforms`](../../app/src/main/cpp/src/zenith/core/components/renderable.cpp#L50-L53) — skipping the write when the eye, aspect and `clipTransform` are unchanged or when the model matrix is byte-identical — and appends the draw to the scene recording. No descriptor rewrite or command re-recording is required merely to change the matrix bytes. See [frame ordering](frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
 
 Source: [descriptorset.cpp, camera buffer range and set write](../../app/src/main/cpp/src/zenith/graphics/descriptors/descriptorset.cpp#L147-L158).
 
@@ -194,10 +194,10 @@ Separate bindings for camera, texture, and model make the interface recognizable
 
 ## Known Issues and Validation
 
-[Pool arithmetic](../TECHNICAL_AUDIT.md#1-descriptor-pool-capacity-is-below-the-minimum-scene-requirement) is corrected for the current scene: the total set budget covers `2 × N × DRAW_CAPACITY + DRAW_CAPACITY`, and uniform batches are checked against the remaining count. Verify with validation enabled that the first textured frame reaches draw and that `vkAllocateDescriptorSets` and `vkFreeDescriptorSets` report no errors during scene replacement. In separate Debug fault-injection runs, skip the uniform batch allocation or the texture allocation and return a failure. JNI should log the startup error, no writes should use the failed handles, and the failed path should start no frame thread. In the texture case, confirm that the view, image, and memory are released.
+[Pool arithmetic](../TECHNICAL_AUDIT.md#1-descriptor-pool-capacity-is-below-the-minimum-scene-requirement) is corrected for the current scene: each pool covers `2 × N × DRAW_CAPACITY + DRAW_CAPACITY` sets, uniform batches are checked against the remaining count, and a new pool is created when no existing pool can satisfy a request. Verify with validation enabled that the first textured frame reaches draw and that `vkAllocateDescriptorSets` and `vkFreeDescriptorSets` report no errors during scene replacement and after crossing the first pool's draw budget. In separate Debug fault-injection runs, skip the uniform batch allocation or the texture allocation and return a failure. JNI should log the startup error, no writes should use the failed handles, and the failed path should start no frame thread. In the texture case, confirm that the view, image, and memory are released.
 
 [Descriptor aliasing](../TECHNICAL_AUDIT.md#11-ubos-are-per-object-but-camera-and-transform-sets-are-global-per-image) is addressed in source by allocating sets per component and freeing them on replacement. Device validation with at least two independently transformed objects remains pending; the demo still draws one `Renderable`. To verify packaged shader correspondence, inspect the SPIR-V included in the APK and compare its reflected entry points, locations, sets, bindings, and layouts against GLSL and C++.
 
 ## Future Considerations
 
-The set numbering can stay intact while a shared scene camera is introduced as its own set, or while a component cache reuses a set batch per (layout, image count) pair. Reflection or bytecode validation could make interface drift easier to diagnose without replacing the developer's manual compilation workflow. Object counts beyond `DRAW_CAPACITY` would need either a larger budget or a streaming descriptor strategy; neither is implemented.
+The set numbering can stay intact while a shared scene camera is introduced as its own set, or while a component cache reuses a set batch per (layout, image count) pair. Reflection or bytecode validation could make interface drift easier to diagnose without replacing the developer's manual compilation workflow. Object counts beyond one pool's draw budget now add descriptors pools instead of failing; a streaming strategy that reuses sets across frames would still be needed to keep descriptor memory bounded for very large scenes.

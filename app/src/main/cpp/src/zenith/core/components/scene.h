@@ -119,7 +119,9 @@ namespace ZenithVK::Graphics {
         std::unique_ptr<ComponentManager<TextureLoader>> m_textures;
         std::unique_ptr<ComponentManager<MeshManager>> m_meshes;
         std::unique_ptr<ComponentManager<Camera>> m_cameras;
-        std::unique_ptr<ComponentManager<CommandEncoder>> m_commandEncoders;
+
+        // One recorder for the whole scene: every draw of an image lands in one secondary buffer.
+        std::unique_ptr<CommandEncoder> m_commands;
 
         // functions
         PFN_vkDestroySemaphore m_destroySemaphore = nullptr;

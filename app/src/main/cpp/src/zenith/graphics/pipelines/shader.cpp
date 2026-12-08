@@ -4,6 +4,7 @@
 #include "graphics/buffers/buffer.h"
 #include "graphics/commandbuffers/commandbuffer.h"
 #include "graphics/renderpass/swapchain.h"
+#include "graphics/uploads/uploader.h"
 #include "core/components/transform.h"
 #include "graphics/assets_manager.h"
 #include "graphics/util.h"
@@ -31,34 +32,15 @@ ZenithVK::Graphics::Shader::~Shader() {
 
 
 ZenithVK::Graphics::VertexBuffer::VertexBuffer(Device* device, const std::vector<Vertex>& vertices) : m_vulkanDevice(device), m_verticesReference(vertices) {
-    m_cmdCopyBuffer = Driver::GetDriver().GetProcAddr<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
-    m_cmdPipelineBarrier = Driver::GetDriver().GetProcAddr<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
-    if (!m_cmdCopyBuffer || !m_cmdPipelineBarrier) {
-        Util::CHECK_VK_RESULT(VK_ERROR_INITIALIZATION_FAILED, "Resolve vertex upload functions", []() {});
-    }
 }
 
 ZenithVK::Graphics::VertexBuffer::~VertexBuffer() {
     m_vertexDeviceBuffer.reset();
-    m_vertexStagingBuffer.reset();
 }
 
 void
 ZenithVK::Graphics::VertexBuffer::allocateBuffer() {
     auto sizeAlloc = m_verticesReference.size() * sizeof(Vertex);
-
-    m_vertexStagingBuffer = std::make_unique<Buffer>(m_vulkanDevice);
-    m_vertexStagingBuffer->allocateBuffer(
-            sizeAlloc,
-            static_cast<VkBufferUsageFlagBits>(VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                                               VK_BUFFER_USAGE_VERTEX_BUFFER_BIT),
-            static_cast<VkMemoryPropertyFlagBits>(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                                  VK_MEMORY_PROPERTY_HOST_COHERENT_BIT),
-            true
-    );
-
-    memcpy(m_vertexStagingBuffer->GetMappedPtr(), m_verticesReference.data(), (size_t)sizeAlloc);
-
 
     m_vertexDeviceBuffer = std::make_unique<Buffer>(m_vulkanDevice);
     m_vertexDeviceBuffer->allocateBuffer(
@@ -70,32 +52,10 @@ ZenithVK::Graphics::VertexBuffer::allocateBuffer() {
     );
 }
 
-void ZenithVK::Graphics::VertexBuffer::copyStagingToDeviceBuffer(
-        ZenithVK::Graphics::CommandBuffer *oneShotCmdBufferToCopy) {
-    auto copyOperation = oneShotCmdBufferToCopy->beginSingleTimeCommands();
-
-    size_t copySize = sizeof(Vertex) * m_verticesReference.size();
-    VkBufferCopy copyRegion{};
-    copyRegion.srcOffset = 0;
-    copyRegion.dstOffset = 0;
-    copyRegion.size = copySize;
-
-    m_cmdCopyBuffer(copyOperation, m_vertexStagingBuffer->GetBuffer(), m_vertexDeviceBuffer->GetBuffer(), 1, &copyRegion);
-
-    VkBufferMemoryBarrier vertexBarrier{};
-    vertexBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-    vertexBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vertexBarrier.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
-    vertexBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    vertexBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    vertexBarrier.buffer = m_vertexDeviceBuffer->GetBuffer();
-    vertexBarrier.offset = 0;
-    vertexBarrier.size = copyRegion.size;
-    m_cmdPipelineBarrier(copyOperation, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
-                         0, 0, nullptr, 1, &vertexBarrier, 0, nullptr);
-
-    oneShotCmdBufferToCopy->endSingleTimeCommands(copyOperation);
-    m_vertexStagingBuffer.reset();
+void ZenithVK::Graphics::VertexBuffer::upload(Uploader& uploader) {
+    // The batch owns the staging copy, so the mesh keeps no host-visible mirror of its vertices.
+    uploader.stageBuffer(m_vertexDeviceBuffer->GetBuffer(), m_verticesReference.data(),
+                         sizeof(Vertex) * m_verticesReference.size());
 }
 
 

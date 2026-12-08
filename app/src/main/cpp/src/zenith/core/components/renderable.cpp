@@ -16,6 +16,8 @@
 #include "graphics/util.h"
 #include "graphics/driver.h"
 
+#include <utility>
+
 // brute vertices data for now
 std::vector<ZenithVK::Graphics::Vertex> vertices = {
         {{-0.5f, -0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}, {1.0f, 0.0f}},
@@ -28,12 +30,14 @@ ZenithVK::Graphics::Renderable::Renderable(Pipeline *pipeline, DescriptorSet *se
                                            Swapchain *swapchain, Device *device,
                                            CommandBuffer *commandBuffer,
                                            const std::string &texturePath) : m_vulkanDevice(device) {
+    // Recording moved to the scene, which batches every draw into one buffer per image.
+    (void) pipeline;
+    (void) commandBuffer;
     m_textureSampler = std::make_unique<Sampler2D>(device);
     m_objectTexture = std::make_unique<TextureLoader>(device, sets, m_textureSampler.get(), swapchain, texturePath);
     m_objectTransform = std::make_unique<Transform>(device, swapchain, sets);
-    m_mesh = std::make_unique<MeshManager>(device, commandBuffer, vertices);
+    m_mesh = std::make_unique<MeshManager>(device, swapchain->GetUploader(), vertices);
     m_objectCamera = std::make_unique<Camera>(device, swapchain, sets);
-    m_commandEncoder = std::make_unique<CommandEncoder>(pipeline, commandBuffer, swapchain, device);
 }
 
 
@@ -43,8 +47,9 @@ ZenithVK::Graphics::DrawResources ZenithVK::Graphics::Renderable::drawResources(
     return {*m_objectCamera, *m_objectTexture, *m_objectTransform, *m_mesh};
 }
 
-VkCommandBuffer ZenithVK::Graphics::Renderable::prepareDraw(u32 imageIndex) {
-    return m_commandEncoder->prepareDraw(imageIndex, drawResources());
+void ZenithVK::Graphics::Renderable::updateUniforms(u32 imageIndex) {
+    m_objectCamera->GetUboCameraBuffer()->updateCameraBuffer(imageIndex, {1.0f, 2.0f, 2.0f});
+    m_objectTransform->GetUboTransformBuffer()->updateTransformBuffer(imageIndex, m_objectTransform->getModelMatrix());
 }
 
 ZenithVK::Graphics::UniformBuffer* ZenithVK::Graphics::Renderable::GetCameraBuffer() {
@@ -55,12 +60,8 @@ ZenithVK::Graphics::UniformBuffer* ZenithVK::Graphics::Renderable::GetTransformB
     return m_objectTransform->GetUboTransformBuffer();
 }
 
-void ZenithVK::Graphics::Renderable::recordCommands(u32 imageIndex) {
-    m_commandEncoder->recordCommands(imageIndex, drawResources());
-}
-
-void ZenithVK::Graphics::Renderable::update(u32 imageIndex) {
-    m_commandEncoder->invalidate();
+void ZenithVK::Graphics::Renderable::setInvalidationCallback(std::function<void()> callback) {
+    m_invalidateRecordings = std::move(callback);
 }
 
 void ZenithVK::Graphics::Renderable::SetTransform(std::unique_ptr<Transform> &&transform) {
@@ -69,10 +70,6 @@ void ZenithVK::Graphics::Renderable::SetTransform(std::unique_ptr<Transform> &&t
     if (!m_vulkanDevice->waitForSubmittedWork()) {
         throw std::runtime_error("Cannot replace a transform while GPU completion is unconfirmed");
     }
-    m_commandEncoder->invalidate();
+    if (m_invalidateRecordings) m_invalidateRecordings();
     m_objectTransform = std::move(transform);
-}
-
-VkCommandBuffer ZenithVK::Graphics::Renderable::GetSecondaryCommandBuffer(u32 imageIndex) {
-    return m_commandEncoder->GetSecundaryCommandBuffer(imageIndex);
 }

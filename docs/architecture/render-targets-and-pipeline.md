@@ -8,7 +8,7 @@ The swapchain supplies the images Android can present. How the renderer writes t
 
 ### Swapchain selection and orientation
 
-[`Renderer::createSwapchainResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L80-L109) obtains the native window extent with `windowExtent()`, creates a `CommandBuffer`, and constructs `Swapchain` with the current swapchain handle as `oldSwapchain` when a generation already exists. [`Swapchain::createSwapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L179-L219) makes these decisions:
+[`Renderer::createSwapchainResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L80-L109) obtains the native window extent with `windowExtent()`, creates a `CommandBuffer`, and constructs `Swapchain` with the current swapchain handle as `oldSwapchain` when a generation already exists. [`Swapchain::createSwapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L182-L222) makes these decisions:
 
 1. Query surface capabilities, formats, and present modes. Capabilities describe what the WSI can accept, including image count limits, extent limits, transforms, and composite alpha modes. Empty format or present-mode lists and a missing `VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT` are rejected.
 2. Prefer `VK_FORMAT_B8G8R8A8_SRGB` with `VK_COLOR_SPACE_SRGB_NONLINEAR_KHR`; otherwise choose `formats[0]`. An `UNDEFINED` format is replaced with `VK_FORMAT_B8G8R8A8_SRGB`. Prefer `VK_PRESENT_MODE_MAILBOX_KHR`; fall back to `VK_PRESENT_MODE_FIFO_KHR`. FIFO queues requests in order; mailbox allows an older pending request to be replaced by a newer one. Graphics submissions and displayed frames can therefore have different rates.
@@ -18,7 +18,7 @@ The swapchain supplies the images Android can present. How the renderer writes t
 6. Use concurrent sharing if the graphics and present queue families differ, otherwise exclusive sharing. Select the first supported composite alpha mode. Pass the chosen `preTransform` and the caller's `oldSwapchain`.
 7. Pass `extent` as `imageExtent`. Log the window, display, and image extents, transform, requested and actual image counts, format, and present mode so a device capture identifies the configuration that produced a given result.
 
-[`Swapchain::needsRecreation`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L169-L177) re-runs selection and compares format, color space, present mode, transform, both extents, requested image count, and composite alpha. [`Renderer::runFrames`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L177-L281) performs that check on `VK_ERROR_OUT_OF_DATE_KHR`, once after the first successful present, and every 30 frames only after the native window extent stops matching the recorded display extent. The driver queries are skipped while the extent is unchanged because each costs milliseconds. The one-shot check after the first present exists because the surface may report a provisional image-count range until a buffer has been queued; it re-derives the request exactly once, when the app is already presenting, instead of paying for the query every thirty frames.
+[`Swapchain::needsRecreation`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L172-L180) re-runs selection and compares format, color space, present mode, transform, both extents, requested image count, and composite alpha. [`Renderer::runFrames`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L177-L281) performs that check on `VK_ERROR_OUT_OF_DATE_KHR`, once after the first successful present, and every 30 frames only after the native window extent stops matching the recorded display extent. The driver queries are skipped while the extent is unchanged because each costs milliseconds. The one-shot check after the first present exists because the surface may report a provisional image-count range until a buffer has been queued; it re-derives the request exactly once, when the app is already presenting, instead of paying for the query every thirty frames.
 
 Source: [swapchain.cpp, orientation and image extent](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L20-L56).
 
@@ -44,7 +44,7 @@ flowchart TD
     Surface --> Capabilities --> Orientation --> Select --> Create --> Enumerate --> Views --> Targets
 ```
 
-The retrieval uses a count query followed by a fill call through `Util::enumerate`, and an empty image list is rejected. [`createImageView`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L222-L232) creates a 2D color view for each image. The view describes how the image is used by graphics; it is not a copy of the image. The swapchain supplies the `VkImage` handles, while the wrapper owns the views it creates. If target creation throws, the constructor calls `releaseResources` before rethrowing.
+The retrieval uses a count query followed by a fill call through `Util::enumerate`, and an empty image list is rejected. [`createImageView`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L225-L235) creates a 2D color view for each image. The view describes how the image is used by graphics; it is not a copy of the image. The swapchain supplies the `VkImage` handles, while the wrapper owns the views it creates. If target creation throws, the constructor calls `releaseResources` before rethrowing. That release path and [`Framebuffer::destroyFramebuffers`](../../app/src/main/cpp/src/zenith/graphics/renderpass/framebuffer.cpp#L29-L36) clear the handles they destroyed and null the swapchain handle, so a second call cannot double-destroy views or the chain.
 
 ### Depth, multisampling, and the attachment graph
 
@@ -80,7 +80,7 @@ Above 1× the multisampled attachment stores nothing: the subpass resolves it in
 
 At 1× it uses two attachments: attachment `0` is the swapchain image itself and also carries the final `PRESENT_SRC_KHR` layout, attachment `1` is depth, and `pResolveAttachments` is null.
 
-[`Framebuffer::createFramebuffers`](../../app/src/main/cpp/src/zenith/graphics/renderpass/framebuffer.cpp#L35-L62) selects exactly those views in that order and sets `attachmentCount` to 3 or 2 to match the pass. Above 1×, each framebuffer changes the resolve view with `i` and refers to the **same two** color/depth attachments for the multisampled work. At 1×, each framebuffer refers to its own swapchain view plus the shared depth view. The render pass describes how the attachments are used; the framebuffer identifies the specific views and dimensions used for that instance. The primary command buffer chooses `framebuffer[i]` and supplies white color and depth `1.0` with stencil `0` as the clear entries. The pass always provides two clear values; the 1× pass ignores the unused resolve description. See [primary recording](command-buffers.md#primary-recording).
+[`Framebuffer::createFramebuffers`](../../app/src/main/cpp/src/zenith/graphics/renderpass/framebuffer.cpp#L37-L64) selects exactly those views in that order and sets `attachmentCount` to 3 or 2 to match the pass. Above 1×, each framebuffer changes the resolve view with `i` and refers to the **same two** color/depth attachments for the multisampled work. At 1×, each framebuffer refers to its own swapchain view plus the shared depth view. The render pass describes how the attachments are used; the framebuffer identifies the specific views and dimensions used for that instance. The primary command buffer chooses `framebuffer[i]` and supplies white color and depth `1.0` with stencil `0` as the clear entries. The pass always provides two clear values; the 1× pass ignores the unused resolve description. See [primary recording](command-buffers.md#primary-recording).
 
 Source: [renderpass.cpp, subpass and external dependency](../../app/src/main/cpp/src/zenith/graphics/renderpass/renderpass.cpp#L71-L86).
 
@@ -166,7 +166,7 @@ flowchart LR
     Depth -.->|"gates color contribution; tests may be early or late"| Color
 ```
 
-The diagram describes data flow, not a mandated ordering of early and late fragment tests. [`CommandEncoder::recordCommands`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L59-L91) binds the pipeline, the object's camera/transform sets and its texture set, and the vertex buffer before emitting the draw inside a secondary. [Frame Lifecycle](frame-lifecycle-and-synchronization.md) follows the actual submit and present requests.
+The diagram describes data flow, not a mandated ordering of early and late fragment tests. [`CommandEncoder::appendDraw`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L79-L90) binds the object's camera/transform sets and its texture set, and the vertex buffer before emitting the draw inside the scene's secondary. [Frame Lifecycle](frame-lifecycle-and-synchronization.md) follows the actual submit and present requests.
 
 ## Vulkan Contract
 

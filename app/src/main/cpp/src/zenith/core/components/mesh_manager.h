@@ -7,13 +7,13 @@ namespace ZenithVK::Graphics {
     class VertexBuffer;
     struct Vertex;
     class Device;
-    class CommandBuffer;
+    class Uploader;
 }
 
 namespace ZenithVK::Graphics {
     class MeshManager {
     public:
-        MeshManager(Device* device, CommandBuffer* commandBuffers, const std::vector<Vertex>& vertices);
+        MeshManager(Device* device, Uploader& uploader, const std::vector<Vertex>& vertices);
         ~MeshManager();
 
         VertexBuffer* GetVertexBuffer() {

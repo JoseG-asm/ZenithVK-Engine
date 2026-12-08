@@ -1,7 +1,7 @@
 #include "texture.h"
 
 #include "graphics/devices/device.h"
-#include "graphics/buffers/buffer.h"
+#include "graphics/uploads/uploader.h"
 #include "graphics/renderpass/swapchain.h"
 #include "graphics/descriptors/descriptorset.h"
 #include "sampler2d.h"
@@ -9,7 +9,8 @@
 #include "graphics/driver.h"
 #include "graphics/util.h"
 
-#include <cstring>
+#include <exception>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <utility>
@@ -19,9 +20,6 @@ ZenithVK::Graphics::TextureLoader::TextureLoader(Device *device, DescriptorSet* 
     m_freeMemory = Driver::GetDriver().GetProcAddr<PFN_vkFreeMemory>("vkFreeMemory");
     m_destroyImageView = Driver::GetDriver().GetProcAddr<PFN_vkDestroyImageView>("vkDestroyImageView");
     m_updateDescriptorSets = ZenithVK::Graphics::Driver::GetDriver().GetProcAddr<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets");
-
-    // create those buffers
-    m_textureStagingBuffer = std::make_unique<Buffer>(m_vulkanDevice);
 
     load(path);
 }
@@ -51,18 +49,6 @@ void ZenithVK::Graphics::TextureLoader::load(const std::string &texturePath) {
         throw std::runtime_error("decoded texture exceeds host address space");
     }
 
-    m_textureStagingBuffer->allocateBuffer(
-            imageSize,
-            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            static_cast<VkMemoryPropertyFlagBits>(
-                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
-            ),
-            true
-    );
-
-    std::memcpy(m_textureStagingBuffer->GetMappedPtr(), pixels.get(), static_cast<std::size_t>(imageSize));
-    pixels.reset();
-
     m_vulkanSwapChain->createImage(
             texWidth,
             texHeight,
@@ -76,13 +62,21 @@ void ZenithVK::Graphics::TextureLoader::load(const std::string &texturePath) {
     );
 
     try {
-        m_vulkanSwapChain->uploadTexture(m_textureStagingBuffer->GetBuffer(), m_textureImage, texWidth, texHeight);
-        m_textureStagingBuffer.reset();
+        // The upload batch owns the staging copy; the image stays in TRANSFER_DST until it is flushed.
+        m_vulkanSwapChain->GetUploader().stageTexture(m_textureImage, pixels.get(), imageSize, texWidth, texHeight);
         m_textureImageView = m_vulkanSwapChain->createImageView(m_textureImage, VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_ASPECT_COLOR_BIT);
         rebind(m_vulkanSwapChain, m_textureSetFactory);
     } catch (...) {
+        // The batch may already reference this image handle, so it must be drained before release.
+        // If completion cannot be confirmed, keeping the image alive is safer than freeing it.
+        const std::exception_ptr failure = std::current_exception();
+        try {
+            m_vulkanSwapChain->GetUploader().flush();
+        } catch (...) {
+            std::rethrow_exception(failure);
+        }
         releaseImage();
-        throw;
+        std::rethrow_exception(failure);
     }
 }
 

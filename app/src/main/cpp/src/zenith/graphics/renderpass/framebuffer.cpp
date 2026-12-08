@@ -30,6 +30,8 @@ void ZenithVK::Graphics::Framebuffer::destroyFramebuffers() noexcept {
     for (VkFramebuffer framebuffer : m_swapChainFramebuffers) {
         m_destroyFramebuffer(m_vulkanDevice->GetDevice(), framebuffer, nullptr);
     }
+    // Clearing the list keeps the release path safe if it ever runs twice.
+    m_swapChainFramebuffers.clear();
 }
 
 void ZenithVK::Graphics::Framebuffer::createFramebuffers() {

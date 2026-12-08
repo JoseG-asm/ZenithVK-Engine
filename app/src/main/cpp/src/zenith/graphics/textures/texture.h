@@ -53,9 +53,6 @@ namespace ZenithVK::Graphics {
         Sampler2D* m_textureSampler;
         DescriptorSet* m_textureSetFactory;
 
-        // texture staging and buffer device real
-        std::unique_ptr<Buffer> m_textureStagingBuffer;
-
         // texture image
         VkImage m_textureImage = VK_NULL_HANDLE;
         VkImageView m_textureImageView = VK_NULL_HANDLE;

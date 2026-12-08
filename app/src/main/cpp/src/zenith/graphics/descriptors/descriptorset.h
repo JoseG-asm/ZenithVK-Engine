@@ -2,6 +2,9 @@
 
 #include "core/engine.h"
 
+#include <unordered_map>
+#include <vector>
+
 // forward declarations
 namespace ZenithVK::Graphics {
     class Device;
@@ -40,10 +43,20 @@ namespace ZenithVK::Graphics {
         void releaseTextureSet(VkDescriptorSet set) noexcept;
 
     private:
+        // One pool covers a fixed draw budget. The list grows on demand so a scene is not limited to
+        // the first budget: a pool is added when no existing pool has the requested capacity.
+        struct Pool {
+            VkDescriptorPool handle = VK_NULL_HANDLE;
+            u32 uniformSets = 0;
+            u32 textureSets = 0;
+        };
+
         VkDescriptorSetLayout createDescriptorSetLayout(VkDescriptorType type, VkShaderStageFlags stages,
                                                         const char* operation);
         void createDescriptorPool();
         void destroyDescriptorResources() noexcept;
+        Pool* poolWithCapacity(u32 uniformSets, u32 textureSets);
+        Pool* poolForHandle(VkDescriptorPool pool) noexcept;
         std::vector<VkDescriptorSet> bindUniformSets(UniformBuffer* buffers, VkDescriptorSetLayout layout,
                                                      bool camera);
 
@@ -53,10 +66,9 @@ namespace ZenithVK::Graphics {
         VkDescriptorSetLayout m_vulkanCameraDescriptorSetLayout = VK_NULL_HANDLE;
         VkDescriptorSetLayout m_vulkanTransformDescriptorSetLayout = VK_NULL_HANDLE;
         VkDescriptorSetLayout m_vulkanTextureDescriptorSetLayout = VK_NULL_HANDLE;
-        VkDescriptorPool m_vulkanDescriptorPool = VK_NULL_HANDLE;
-
-        u32 m_availableUniformSets = 0;
-        u32 m_availableTextureSets = 0;
+        std::vector<Pool> m_vulkanDescriptorPools;
+        // Every allocated set is tracked with the pool that owns it so it can be freed correctly.
+        std::unordered_map<VkDescriptorSet, VkDescriptorPool> m_setPools;
 
         // functions
         PFN_vkCreateDescriptorSetLayout m_createDescriptorSetLayout = nullptr;

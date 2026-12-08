@@ -14,6 +14,7 @@ namespace ZenithVK::Graphics {
     class Renderpass;
     class DepthBuffer;
     class Msaa;
+    class Uploader;
 }
 
 namespace ZenithVK::Graphics {
@@ -77,7 +78,11 @@ namespace ZenithVK::Graphics {
         VkImageView createImageView(VkImage image, VkFormat format, VkImageAspectFlags aspect);
         VkImageView createAttachment(VkFormat format, VkSampleCountFlagBits samples, VkImageUsageFlags usage,
                                      VkImageAspectFlags aspect, VkImage& image, VkDeviceMemory& memory);
-        void uploadTexture(VkBuffer source, VkImage image, u32 width, u32 height);
+
+        /// Batched staging for textures and vertex buffers. Callers stage resources and flush before use.
+        Uploader& GetUploader() {
+            return *m_uploader;
+        }
 
     private:
         SwapchainDetails selectDetails(VkExtent2D windowExtent) const;
@@ -107,6 +112,9 @@ namespace ZenithVK::Graphics {
         // command buffer for image transition layout
         CommandBuffer* m_vulkanCommandBuffers;
 
+        // batched staging arena shared by every texture and mesh upload of this swapchain generation
+        std::unique_ptr<Uploader> m_uploader;
+
         // depth buffer
         std::unique_ptr<DepthBuffer> m_depthBuffer;
 
@@ -122,9 +130,7 @@ namespace ZenithVK::Graphics {
         PFN_vkDestroyImage m_destroyImage = nullptr;
         PFN_vkFreeMemory m_freeMemory = nullptr;
         PFN_vkAllocateMemory m_allocateMemory = nullptr;
-        PFN_vkCmdPipelineBarrier m_cmdPipelineBarrier = nullptr;
         PFN_vkBindImageMemory m_bindImageMemory = nullptr;
-        PFN_vkCmdCopyBufferToImage m_cmdCopyBufferToImage = nullptr;
         PFN_vkCreateSwapchainKHR m_createSwapchainKHR = nullptr;
         PFN_vkCreateImageView m_createImageView = nullptr;
         PFN_vkGetSwapchainImagesKHR m_getSwapchainImagesKHR = nullptr;

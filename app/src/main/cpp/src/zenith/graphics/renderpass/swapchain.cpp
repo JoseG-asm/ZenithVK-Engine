@@ -9,12 +9,14 @@
 #include "graphics/driver.h"
 #include "graphics/renderpass/framebuffer.h"
 #include "graphics/renderpass/renderpass.h"
+#include "graphics/uploads/uploader.h"
 #include "graphics/util.h"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <limits>
+#include <utility>
 
 namespace {
     void configureOrientation(ZenithVK::Graphics::SwapchainDetails& details,
@@ -70,8 +72,6 @@ ZenithVK::Graphics::Swapchain::Swapchain(VkExtent2D windowExtent, Device* device
     m_destroyImage = device->GetDeviceFunction<PFN_vkDestroyImage>("vkDestroyImage");
     m_getImageMemoryRequirements = device->GetDeviceFunction<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements");
     m_bindImageMemory = device->GetDeviceFunction<PFN_vkBindImageMemory>("vkBindImageMemory");
-    m_cmdPipelineBarrier = device->GetDeviceFunction<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
-    m_cmdCopyBufferToImage = device->GetDeviceFunction<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage");
     m_createImageView = device->GetDeviceFunction<PFN_vkCreateImageView>("vkCreateImageView");
     m_destroyImageView = device->GetDeviceFunction<PFN_vkDestroyImageView>("vkDestroyImageView");
     const auto& driver = Driver::GetDriver();
@@ -82,6 +82,7 @@ ZenithVK::Graphics::Swapchain::Swapchain(VkExtent2D windowExtent, Device* device
     m_getPhysicalDeviceSurfacePresentModesKHR = driver.GetInstanceFunction<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>(instance, "vkGetPhysicalDeviceSurfacePresentModesKHR");
 
     try {
+        m_uploader = std::make_unique<Uploader>(device, buffer);
         createSwapchain(windowExtent, oldSwapchain);
         m_swapChainImageViews.reserve(m_swapChainImages.size());
         for (VkImage image : m_swapChainImages) {
@@ -107,8 +108,10 @@ void ZenithVK::Graphics::Swapchain::releaseResources() noexcept {
     m_targetRenderpassFactory.reset();
     m_depthBuffer.reset();
     m_msaaAttachment.reset();
-    for (VkImageView view : m_swapChainImageViews) m_destroyImageView(m_vulkanDevice->GetDevice(), view, nullptr);
-    m_destroySwapchainKHR(m_vulkanDevice->GetDevice(), m_vulkanSwapChain, nullptr);
+    const VkDevice device = m_vulkanDevice->GetDevice();
+    for (VkImageView view : m_swapChainImageViews) m_destroyImageView(device, view, nullptr);
+    m_swapChainImageViews.clear();
+    m_destroySwapchainKHR(device, std::exchange(m_vulkanSwapChain, VK_NULL_HANDLE), nullptr);
 }
 
 VkFramebuffer ZenithVK::Graphics::Swapchain::GetFrameBuffer(u32 imageIndex) const {
@@ -313,34 +316,6 @@ VkImageView ZenithVK::Graphics::Swapchain::createAttachment(VkFormat format, VkS
         m_freeMemory(m_vulkanDevice->GetDevice(), allocated, nullptr);
         throw;
     }
-}
-
-void ZenithVK::Graphics::Swapchain::uploadTexture(VkBuffer source, VkImage image, u32 width, u32 height) {
-    const VkCommandBuffer commands = m_vulkanCommandBuffers->beginSingleTimeCommands();
-    VkImageMemoryBarrier barrier{};
-    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    barrier.image = image;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    m_cmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &barrier);
-
-    VkBufferImageCopy copy{};
-    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.imageExtent = {width, height, 1};
-    m_cmdCopyBufferToImage(commands, source, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-
-    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    m_cmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &barrier);
-    m_vulkanCommandBuffers->endSingleTimeCommands(commands);
 }
 
 VkResult ZenithVK::Graphics::Swapchain::acquireNextImage(VkSemaphore imageAvailable, u64 timeoutNs, u32& imageIndex) {

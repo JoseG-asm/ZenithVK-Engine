@@ -29,6 +29,7 @@ ZenithVK::Graphics::CommandEncoder::CommandEncoder(Pipeline* pipeline, CommandBu
     const u32 count = swapchain->GetSwapchainDetails().imageCount;
     m_objectDrawCommands.resize(count);
     m_secondaryCommandBuffers.resize(count);
+    m_recording.assign(count, false);
     VkCommandBufferAllocateInfo alloc{};
     alloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     alloc.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
@@ -49,22 +50,16 @@ void ZenithVK::Graphics::CommandEncoder::invalidate() noexcept {
     m_commandBuffers->invalidatePrimaries();
 }
 
-VkCommandBuffer ZenithVK::Graphics::CommandEncoder::prepareDraw(u32 imageIndex, const DrawResources& draw) {
-    draw.camera.GetUboCameraBuffer()->updateCameraBuffer(imageIndex, {1.0f, 2.0f, 2.0f});
-    draw.transform.GetUboTransformBuffer()->updateTransformBuffer(imageIndex, draw.transform.getModelMatrix());
-    recordCommands(imageIndex, draw);
-    return m_secondaryCommandBuffers[imageIndex];
-}
-
-void ZenithVK::Graphics::CommandEncoder::recordCommands(u32 imageIndex, const DrawResources& draw) {
+void ZenithVK::Graphics::CommandEncoder::beginDraws(u32 imageIndex) {
     auto& entry = m_objectDrawCommands[imageIndex];
+    if (entry.recorded || m_recording[imageIndex]) return;
+
     const VkCommandBuffer commands = entry.commandBuffer;
     if (entry.dirty) {
         Util::CHECK_VK_RESULT(m_resetCommandBuffer(commands, 0), "vkResetCommandBuffer (secondary)");
         entry.dirty = false;
         entry.recorded = false;
     }
-    if (entry.recorded) return;
 
     VkCommandBufferInheritanceInfo inheritInfo{};
     inheritInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO;
@@ -78,6 +73,12 @@ void ZenithVK::Graphics::CommandEncoder::recordCommands(u32 imageIndex, const Dr
     Util::CHECK_VK_RESULT(m_beginCommandBuffer(commands, &beginInfo), "vkBeginCommandBuffer (secondary)");
 
     m_objectPipeline->bind(commands);
+    m_recording[imageIndex] = true;
+}
+
+void ZenithVK::Graphics::CommandEncoder::appendDraw(u32 imageIndex, const DrawResources& draw) {
+    if (!m_recording[imageIndex]) return;
+    const VkCommandBuffer commands = m_objectDrawCommands[imageIndex].commandBuffer;
     const std::array sets{draw.camera.GetDescriptorSet(imageIndex), draw.texture.GetTextureDescriptorSet(),
                           draw.transform.GetDescriptorSet(imageIndex)};
     m_cmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_objectPipeline->GetPipelineLayout(),
@@ -86,10 +87,14 @@ void ZenithVK::Graphics::CommandEncoder::recordCommands(u32 imageIndex, const Dr
     constexpr VkDeviceSize OFFSET = 0;
     m_cmdBindVertexBuffers(commands, 0, 1, &buffer, &OFFSET);
     m_cmdDraw(commands, static_cast<u32>(draw.mesh.GetVertexData().size()), 1, 0, 0);
-    Util::CHECK_VK_RESULT(m_endCommandBuffer(commands), "vkEndCommandBuffer (secondary)");
-    entry.recorded = true;
 }
 
-VkCommandBuffer ZenithVK::Graphics::CommandEncoder::GetSecundaryCommandBuffer(u32 index) {
-    return m_secondaryCommandBuffers[index];
+VkCommandBuffer ZenithVK::Graphics::CommandEncoder::endDraws(u32 imageIndex) {
+    auto& entry = m_objectDrawCommands[imageIndex];
+    if (m_recording[imageIndex]) {
+        Util::CHECK_VK_RESULT(m_endCommandBuffer(entry.commandBuffer), "vkEndCommandBuffer (secondary)");
+        m_recording[imageIndex] = false;
+        entry.recorded = true;
+    }
+    return entry.commandBuffer;
 }

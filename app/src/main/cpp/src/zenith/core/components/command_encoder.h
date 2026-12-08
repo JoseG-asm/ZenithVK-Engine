@@ -33,12 +33,15 @@ namespace ZenithVK::Graphics {
         CommandEncoder(CommandEncoder&&) = delete;
         CommandEncoder& operator=(CommandEncoder&&) = delete;
 
-        // record command buffers for all frames of swapchain
-        void recordCommands(u32 imageIndex, const DrawResources& draw);
-        VkCommandBuffer prepareDraw(u32 imageIndex, const DrawResources& draw);
+        // Begins the recording of every draw that targets one swapchain image. A cached
+        // recording is reused until invalidate() marks it dirty again.
+        void beginDraws(u32 imageIndex);
+        // Appends one draw to the image's recording. No-op while the recording is cached.
+        void appendDraw(u32 imageIndex, const DrawResources& draw);
+        // Ends the image's recording (if this frame recorded it) and returns it to the caller.
+        VkCommandBuffer endDraws(u32 imageIndex);
+        // Drops every cached recording; the next frame re-records one buffer per image.
         void invalidate() noexcept;
-
-        VkCommandBuffer GetSecundaryCommandBuffer(u32 index);
 
     private:
         Device* m_vulkanDevice;
@@ -49,6 +52,8 @@ namespace ZenithVK::Graphics {
         // brute data to render in parallel command buffers
         std::vector<SecondaryCommandBuffer> m_objectDrawCommands;
         std::vector<VkCommandBuffer> m_secondaryCommandBuffers;
+        // True between beginDraws and endDraws for one image; recording is never interleaved.
+        std::vector<bool> m_recording;
 
         // command components
         Pipeline* m_objectPipeline;

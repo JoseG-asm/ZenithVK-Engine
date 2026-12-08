@@ -2,13 +2,13 @@
 
 [Index](../README.md) · Previous: [Descriptor Allocation and Shader Bindings](descriptors-and-shaders.md) · Next: [Scene, Renderables, and Experimental Entities](scene-and-components.md)
 
-ZenithVK has three data paths worth tracing separately: CPU vertices copied to a device-local buffer, decoded texture pixels copied to a device-local image, and matrices written into persistent mappings. Each path has a different combination of allocation, visibility, synchronization, and lifetime.
+ZenithVK has three data paths worth tracing separately: CPU vertices copied to a device-local buffer, decoded texture pixels copied to a device-local image, and matrices written into persistent mappings. The first two share one staging arena and one deferred batch; the third is a permanently mapped allocation per image. Each path has a different combination of allocation, visibility, synchronization, and lifetime.
 
 ## As Implemented
 
 ### Allocation and binding
 
-In Vulkan, creating a `VkBuffer` or `VkImage` describes how a resource is used. A separate `VkDeviceMemory` allocation supplies its backing storage, and binding associates the two. The allocation must use a type compatible with the resource requirements. A memory **type** supplies property flags and belongs to a memory **heap**, which is a memory budget/capacity. The source chooses a type from the physical device properties; it does not suballocate from a larger allocator.
+In Vulkan, creating a `VkBuffer` or `VkImage` describes how a resource is used. A separate `VkDeviceMemory` allocation supplies its backing storage, and binding associates the two. The allocation must use a type compatible with the resource requirements. A memory **type** supplies property flags and belongs to a memory **heap**, which is a memory budget/capacity. The source chooses a type from the physical device properties. Device resources receive one dedicated allocation each; the only suballocated storage is the host staging arena inside [`Uploader`](memory-and-uploads.md#batched-upload-flush), which packs every pending upload into one mapped `VkBuffer`.
 
 Walk through [`Buffer::allocateBuffer`](../../app/src/main/cpp/src/zenith/graphics/buffers/buffer.cpp#L41-L107):
 
@@ -36,7 +36,7 @@ Source: [buffer.cpp, binding, mapping, and rollback](../../app/src/main/cpp/src/
 }
 ```
 
-[`Swapchain::createImage`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L234-L290) repeats the same type-selection scheme for images. It creates a 2D image with the supplied extent, format, samples and usage, sets depth/levels/array layers to one, uses exclusive sharing and `UNDEFINED` initial layout, queries memory requirements, allocates, and binds at offset zero. When the usage includes `TRANSIENT_ATTACHMENT`, the caller asks for `LAZILY_ALLOCATED` in addition to `DEVICE_LOCAL`; the type search retries without that bit when the driver exposes no such memory type, so the image is still usable and only the tile-memory optimization is lost. The name of the helper does not imply that `Swapchain` owns every image it creates; it returns image and memory handles by reference to the texture or render target owner.
+[`Swapchain::createImage`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L237-L293) repeats the same type-selection scheme for images. It creates a 2D image with the supplied extent, format, samples and usage, sets depth/levels/array layers to one, uses exclusive sharing and `UNDEFINED` initial layout, queries memory requirements, allocates, and binds at offset zero. When the usage includes `TRANSIENT_ATTACHMENT`, the caller asks for `LAZILY_ALLOCATED` in addition to `DEVICE_LOCAL`; the type search retries without that bit when the driver exposes no such memory type, so the image is still usable and only the tile-memory optimization is lost. The name of the helper does not imply that `Swapchain` owns every image it creates; it returns image and memory handles by reference to the texture or render target owner.
 
 ```mermaid
 flowchart TD
@@ -62,53 +62,44 @@ flowchart TD
 
 ### Vertex upload
 
-[`MeshManager::loadBruteVerticesData`](../../app/src/main/cpp/src/zenith/core/components/mesh_manager.cpp#L8-L20) creates a `VertexBuffer` that borrows the manager's CPU vertex vector. [`VertexBuffer::allocateBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L47-L71) computes `vertexCount × sizeof(Vertex)`, creates the host-visible/coherent staging buffer with `TRANSFER_SRC | VERTEX_BUFFER` usage, and copies the vector into its mapped pointer. It then creates a device-local destination with `TRANSFER_DST | VERTEX_BUFFER` usage. Only the device-local buffer is bound by the draw encoder.
+[`MeshManager::MeshManager`](../../app/src/main/cpp/src/zenith/core/components/mesh_manager.cpp#L10-L19) creates a `VertexBuffer` that borrows the manager's CPU vertex vector. [`VertexBuffer::allocateBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L41-L54) computes `vertexCount × sizeof(Vertex)` and creates **only** the device-local `TRANSFER_DST | VERTEX_BUFFER` destination; it allocates no staging memory of its own. [`VertexBuffer::upload`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L55-L60) then hands the bytes to the swapchain's shared [`Uploader`](memory-and-uploads.md#batched-upload-flush), which copies them into a suballocated range of its staging arena. Only the device-local buffer is bound by the draw encoder.
 
-For the demo, the CPU vector contains four vertices. Each carries position, color, and UV; the stride is the actual `sizeof(Vertex)`, as defined by [the vertex interface](descriptors-and-shaders.md#the-shader-interface). The copy region starts at offset zero in both buffers and covers the same byte count.
+For the demo, the CPU vector contains four vertices. Each carries position, color, and UV; the stride is the actual `sizeof(Vertex)`, as defined by [the vertex interface](descriptors-and-shaders.md#the-shader-interface). The copy region starts at offset zero in the destination and at the suballocated arena offset in the source; it covers the same byte count.
 
-Source: [shader.cpp, vertex transfer and consumer dependency](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L73-L99).
+Source: [shader.cpp, vertex staging and copy](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L55-L60).
 
 ```cpp
-m_cmdCopyBuffer(copyOperation, m_vertexStagingBuffer->GetBuffer(), m_vertexDeviceBuffer->GetBuffer(), 1, &copyRegion);
-
-VkBufferMemoryBarrier vertexBarrier{};
-vertexBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-vertexBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-vertexBarrier.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
-vertexBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-vertexBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-vertexBarrier.buffer = m_vertexDeviceBuffer->GetBuffer();
-vertexBarrier.offset = 0;
-vertexBarrier.size = copyRegion.size;
-m_cmdPipelineBarrier(copyOperation, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
-                     0, 0, nullptr, 1, &vertexBarrier, 0, nullptr);
+void VertexBuffer::upload(Uploader& uploader) {
+    uploader.stageBuffer(
+            m_vertexDeviceBuffer->GetBuffer(),
+            m_verticesReference.data(),
+            sizeof(Vertex) * m_verticesReference.size()
+    );
+}
 ```
 
-The barrier makes transfer writes visible to later vertex fetch on the graphics queue. `endSingleTimeCommands` ends the temporary primary, resets the one-shot fence, submits, waits, and frees the temporary commands. Vertex staging is still retained until `VertexBuffer` destruction. The barrier addresses the device dependency in [audit finding 5](../TECHNICAL_AUDIT.md#5-vertex-upload-has-no-explicit-dependency-for-vertex-fetch); it adds no submission or host wait.
+The copy itself is recorded later, by the flush, which brackets it with a `TRANSFER_WRITE` → `VERTEX_ATTRIBUTE_READ` buffer barrier at `TRANSFER` → `VERTEX_INPUT` stages. That barrier makes transfer writes visible to vertex fetch on the graphics queue and addresses the device dependency in [audit finding 5](../TECHNICAL_AUDIT.md#5-vertex-upload-has-no-explicit-dependency-for-vertex-fetch). Because staging is deferred, no submission or host wait happens per mesh; a scene that stages hundreds of meshes still costs one submission when the batch is flushed.
 
 ```mermaid
 sequenceDiagram
     participant Mesh as MeshManager and VertexBuffer on CPU
-    participant Staging as Mapped staging buffer
-    participant Pool as CommandBuffer one-shot helper
+    participant Arena as Shared staging arena
+    participant Scene as Scene::prepareDraws
     participant GPU as Graphics queue and device-local vertex buffer
-    Mesh->>Staging: memcpy vertex bytes
-    Mesh->>Pool: beginSingleTimeCommands
-    Mesh->>Pool: record vkCmdCopyBuffer from staging to device buffer
-    Mesh->>Pool: record transfer write to vertex attribute read barrier
-    Mesh->>Pool: endSingleTimeCommands
-    Pool->>GPU: submit copy with one-shot fence
-    Pool->>Pool: wait for fence
-    GPU-->>Pool: fence signals after copy work
-    Pool->>Pool: free temporary command buffer
-    Note over Mesh,Staging: Staging stays owned by VertexBuffer.
+    Mesh->>Arena: memcpy vertex bytes at the next aligned offset
+    Mesh->>Arena: queue a buffer copy entry
+    Note over Arena: No submission yet; the batch owns the bytes.
+    Scene->>Arena: flush before recording draws
+    Arena->>GPU: one one-shot command with every copy and barrier
+    GPU-->>Scene: fence completion observed by a single host wait
+    Note over Arena: Offset resets; the same mapped chunk is reused.
 ```
 
 ### Texture upload
 
-[`TextureLoader::load`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L41-L87) decodes `statue.jpg` with `stbi_load(..., STBI_rgb_alpha)`, rejects a failed decode or non-positive dimensions, and stages `width × height × 4` bytes in mapped coherent memory. It frees the decoded CPU pixels after copying them. The destination is a device-local optimal-tiling `VK_FORMAT_R8G8B8A8_SRGB` image with one sample and one mip level.
+[`TextureLoader::load`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L39-L82) decodes the asset with `stbi_load(..., STBI_rgb_alpha)`, rejects a failed decode or non-positive dimensions, and creates a device-local optimal-tiling `VK_FORMAT_R8G8B8A8_SRGB` image with one sample and one mip level. Instead of allocating staging memory, it passes the decoded pixels to [`Uploader::stageTexture`](../../app/src/main/cpp/src/zenith/graphics/uploads/uploader.cpp#L52-L74), which copies them into the shared arena and queues the image copy; the decoded CPU pixels are then freed. The image stays in `UNDEFINED` until the flush transitions it.
 
-Source: [texture.cpp, image creation and upload](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L66-L82).
+Source: [texture.cpp, image creation and staging](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L61-L82).
 
 ```cpp
 m_vulkanSwapChain->createImage(
@@ -123,46 +114,54 @@ m_vulkanSwapChain->createImage(
         m_textureImageMemory
 );
 
-m_vulkanSwapChain->uploadTexture(m_textureStagingBuffer->GetBuffer(), m_textureImage, texWidth, texHeight);
-m_textureStagingBuffer.reset();
+m_vulkanSwapChain->GetUploader().stageTexture(
+        m_textureImage,
+        pixels.get(),
+        imageSize,
+        texWidth,
+        texHeight
+);
 m_textureImageView = m_vulkanSwapChain->createImageView(m_textureImage, VK_FORMAT_R8G8B8A8_SRGB,
                                                         VK_IMAGE_ASPECT_COLOR_BIT);
 rebind(m_vulkanSwapChain, m_textureSetFactory);
 ```
 
-[`Swapchain::uploadTexture`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L318-L344) records both barriers and the copy into a **single** one-shot command and waits once:
+### Batched upload flush
+
+[`Uploader::flush`](../../app/src/main/cpp/src/zenith/graphics/uploads/uploader.cpp#L76-L140) records every pending copy into **one** one-shot command buffer, submits it once, and waits once. Each texture entry contributes three operations in order:
 
 | Operation | How it is recorded | Why it exists |
 | --- | --- | --- |
 | `UNDEFINED` → `TRANSFER_DST_OPTIMAL` | `VkImageMemoryBarrier`, `TOP_OF_PIPE` → `TRANSFER`, no source access → `TRANSFER_WRITE`. | The image has no contents to preserve; the copy needs the destination layout. |
-| Buffer-to-image copy | `vkCmdCopyBufferToImage` with offset zero, row length and image height zero for tightly packed data, the color subresource, and extent covering the decoded image. | Transfers the staged pixels into the image in its device layout. |
+| Buffer-to-image copy | `vkCmdCopyBufferToImage` at the staged arena offset, with row length and image height zero for tightly packed data, the color subresource, and extent covering the decoded image. | Transfers the staged pixels into the image in its device layout. |
 | `TRANSFER_DST_OPTIMAL` → `SHADER_READ_ONLY_OPTIMAL` | `VkImageMemoryBarrier`, `TRANSFER` → `FRAGMENT_SHADER`, `TRANSFER_WRITE` → `SHADER_READ`. | Makes the transfer writes available to fragment sampling and sets the layout described by the texture descriptor. |
 
-The barriers and copy region are inside `uploadTexture`. A successful sequence includes one host wait. The staging buffer is reset afterward. The loader then creates a view and writes the texture set, as shown in [Descriptors](descriptors-and-shaders.md#writing-descriptors-and-replacing-components). If view creation or set allocation fails, the constructor path releases the texture handles already acquired. Counting the vertex upload, the demo calls the synchronous one-shot path twice before the render thread starts; depth and MSAA images rely on the render pass's initial-layout transition instead of a separate upload.
+Buffer entries contribute a `vkCmdCopyBuffer` and a `TRANSFER_WRITE` → `VERTEX_ATTRIBUTE_READ` barrier. After `endSingleTimeCommands` returns, the pending list is cleared and the arena offset resets to zero, so the mapped chunk is reused by the next batch.
+
+Two properties matter for scaling. Memory is bounded: the arena grows geometrically up to a 64 MiB chunk and flushes early when a batch would overflow it, so host staging cost is one chunk regardless of asset count. Submissions are bounded: `N` uploads cost one submission and one host wait, not `N`. The price is a deferred layout: a staged image is not sampleable until a flush, and every destruction path must flush first, which is why [`Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L614-L636) flushes at the top of `prepareDraws` and before removing or replacing an object.
 
 ```mermaid
 sequenceDiagram
-    participant CPU as TextureLoader on CPU
-    participant Cmd as Swapchain::uploadTexture one-shot command
-    participant GPU as Graphics queue and texture image
-    CPU->>CPU: decode RGBA pixels and copy into mapped staging
-    CPU->>CPU: free decoded pixels
-    CPU->>Cmd: beginSingleTimeCommands
-    Cmd->>GPU: record barrier to TRANSFER_DST_OPTIMAL, copy, barrier to SHADER_READ_ONLY_OPTIMAL
-    CPU->>Cmd: endSingleTimeCommands
-    Cmd->>GPU: submit the three operations with one fence
-    GPU-->>Cmd: fence completion observed by host wait
-    CPU->>CPU: release the staging buffer
-    alt View creation and set allocation succeed
-        CPU->>CPU: create view and write texture descriptor
-    else View creation or set allocation fails
-        CPU->>CPU: release the texture handles already created and throw
-    end
+    participant CPU as TextureLoader and MeshManager on CPU
+    participant Arena as Uploader staging arena
+    participant Cmd as CommandBuffer one-shot helper
+    participant GPU as Graphics queue
+    CPU->>Arena: decode, memcpy pixels, queue image copy
+    CPU->>Arena: memcpy vertices, queue buffer copy
+    CPU->>Arena: create views and write descriptors
+    Note over Arena: Layouts stay UNDEFINED / no data until flush.
+    Arena->>Cmd: flush, beginSingleTimeCommands
+    Cmd->>GPU: record barriers and copies for every pending entry
+    Arena->>Cmd: endSingleTimeCommands
+    Cmd->>GPU: one submit with one one-shot fence
+    GPU-->>Cmd: fence completion observed by one host wait
+    Arena->>Arena: clear pending list and reset the offset
+    Note over Arena: The same mapped chunk serves the next batch.
 ```
 
 ### Persistent uniform mappings
 
-Camera and transform uniform buffers use a different path. [`UniformBuffer` allocation methods](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L109-L180) create one mapped `HOST_VISIBLE | HOST_COHERENT` buffer per image `i` for each uniform block. [`CommandEncoder::prepareDraw`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L52-L57) writes the camera and model ranges after the scene has waited for the image's last tracked graphics reader and before the consuming submit. Both writers cache their last inputs per image: the camera only recomputes `view`/`proj` when the eye position, the display aspect, or `clipTransform` changed, and the model copy is skipped when the matrix is byte-identical, so a static object costs no write at all and the camera costs no trigonometry per draw. The descriptor identity and mapping persist across frames. See [Frame Lifecycle](frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
+Camera and transform uniform buffers use a different path. [`UniformBuffer` allocation methods](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L69-L152) create one mapped `HOST_VISIBLE | HOST_COHERENT` buffer per image `i` for each uniform block. [`Renderable::updateUniforms`](../../app/src/main/cpp/src/zenith/core/components/renderable.cpp#L50-L53), called from [`Scene::prepareDraws`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L614-L642), writes the camera and model ranges after the scene has waited for the image's last tracked graphics reader and before the consuming submit. Both writers cache their last inputs per image: the camera only recomputes `view`/`proj` when the eye position, the display aspect, or `clipTransform` changed, and the model copy is skipped when the matrix is byte-identical, so a static object costs no write at all and the camera costs no trigonometry per draw. The descriptor identity and mapping persist across frames. See [Frame Lifecycle](frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
 
 ```mermaid
 flowchart LR
@@ -188,10 +187,10 @@ An illustrative configuration of three swapchain images gives three camera buffe
 
 | Storage | Source-level release point |
 | --- | --- |
-| Texture staging | Reset by `TextureLoader::load` after the single `uploadTexture` submission completes. |
-| Texture view, image, and backing memory | [`TextureLoader::~TextureLoader`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L34-L43) destroys the view, destroys the image, and then frees its memory. A failed view creation or set allocation uses the same cleanup. |
-| Vertex staging and device buffer | [`VertexBuffer::~VertexBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L41-L44) resets the device buffer and then the staging buffer. |
-| Mapped UBOs | [`UniformBuffer::~UniformBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L107) releases through the owned buffer vectors. Teardown does not consult swapchain metadata. |
+| Staging arena | [`Uploader::flush`](../../app/src/main/cpp/src/zenith/graphics/uploads/uploader.cpp#L76-L140) clears the pending list and resets the offset after the one-shot submit completes, so the same mapped chunk is reused. [`Uploader::~Uploader`](../../app/src/main/cpp/src/zenith/graphics/uploads/uploader.cpp#L40-L50) waits for submitted work before releasing the arena when a batch is still pending. |
+| Texture view, image, and backing memory | [`TextureLoader::~TextureLoader`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L32-L38) destroys the view, destroys the image, and then frees its memory. A failed view creation or set allocation uses the same cleanup. |
+| Vertex device buffer | [`VertexBuffer::~VertexBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L37-L39) resets the device buffer; the bytes it staged live in the arena, not in the mesh. |
+| Mapped UBOs | [`UniformBuffer::~UniformBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L67) releases through the owned buffer vectors. Teardown does not consult swapchain metadata. |
 
 These points describe where destruction is called. The associated execution must have completed, and recordings that reference the released resources must not be submitted again. See [teardown](engine-lifecycle-and-ownership.md#teardown) and [command cache dependencies](command-buffers.md#what-gets-cached-and-when-it-is-invalidated).
 
@@ -209,14 +208,14 @@ API references: [VkMemoryRequirements](https://docs.vulkan.org/refpages/latest/r
 
 ## Inferred Intent
 
-Staging lets static draw data use memory suitable for GPU access while the uploads start from memory writable by the CPU. The coherent persistent mappings avoid a map/unmap and transfer submission for small recurring matrix updates. The direct allocation model is simple to inspect and fits the demo; duplicating buffers per image and object increases allocation count and retained memory as content grows. The texture upload groups its two barriers and copy into one synchronous submit, so setup has one wait per staging transfer.
+Staging lets static draw data use memory suitable for GPU access while the uploads start from memory writable by the CPU. The coherent persistent mappings avoid a map/unmap and transfer submission for small recurring matrix updates. Device resources still receive one dedicated allocation each, which is simple to inspect but increases allocation count as content grows; the shared upload arena bounds the host side of staging, and per-object uniform duplication remains. Texture and mesh uploads are grouped into one submission per flush, so setup costs one wait per batch rather than one per asset.
 
 ## Known Issues and Validation
 
 - The [vertex visibility](../TECHNICAL_AUDIT.md#5-vertex-upload-has-no-explicit-dependency-for-vertex-fetch) and [mapped uniform ordering](../TECHNICAL_AUDIT.md#2-ubo-writes-occur-after-the-submission-that-reads-them) corrections require Vulkan and native debugger validation. In a fault-injection run, a failed `vkBindBufferMemory` or `vkMapMemory` should unwind startup without reaching a CPU copy for that buffer.
-- The [memory and assets audit](../TECHNICAL_AUDIT.md#5-android-lifecycle-memory-and-assets) still applies to one-shot result handling and to asset paths that assume the package name. `Swapchain::createImage` and `createAttachment` now release the image, memory, and view they created before rethrowing. `TextureLoader::load` is private and runs during construction; live texture replacement and descriptor recycling still need a device-level lifetime test.
-- [Mobile GPU performance hypotheses](../TECHNICAL_AUDIT.md#6-mobile-gpu-performance-static-facts-and-hypotheses) cover startup waits, staging retention, and per-object allocation cost. Profile CPU decode and I/O separately from GPU transfer and host fence waits. Use Vulkan validation to check resource usage and synchronization; successful copies on one device are not proof of all memory dependencies.
+- The [memory and assets audit](../TECHNICAL_AUDIT.md#5-android-lifecycle-memory-and-assets) still applies to one-shot result handling and to asset paths that assume the package name. `Swapchain::createImage` and `createAttachment` now release the image, memory, and view they created before rethrowing. When `TextureLoader::load` fails after staging, it flushes the batch before destroying the image, because the pending copy still references that handle; if the flush cannot be confirmed the image is kept instead of freed. `TextureLoader::load` is private and runs during construction; live texture replacement and descriptor recycling still need a device-level lifetime test.
+- [Mobile GPU performance hypotheses](../TECHNICAL_AUDIT.md#6-mobile-gpu-performance-static-facts-and-hypotheses) cover startup waits and per-object allocation cost. The per-asset staging allocation and submission are gone: uploads share one arena and one submit per flush, so profile CPU decode and I/O separately from that single transfer. Use Vulkan validation to check resource usage and synchronization; successful copies on one device are not proof of all memory dependencies.
 
 ## Future Considerations
 
-Combining compatible barriers and copies into fewer submissions or suballocating repeated small buffers may be valuable at larger content counts. Their benefit should be measured separately from correcting the remaining one-shot error and cleanup paths.
+Replacing the dedicated allocations with a pool or a shared allocator may be valuable at larger content counts, as may batching per-object uniform blocks into one arena with dynamic offsets. Each change should be measured separately from the remaining one-shot error and cleanup paths, and each needs validation on a device.

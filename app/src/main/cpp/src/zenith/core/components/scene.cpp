@@ -6,6 +6,7 @@
 #include "graphics/pipelines/pipeline.h"
 #include "graphics/descriptors/descriptorset.h"
 #include "graphics/renderpass/swapchain.h"
+#include "graphics/uploads/uploader.h"
 #include "graphics/devices/device.h"
 #include "core/components/renderable.h"
 #include "core/components/transform.h"
@@ -70,8 +71,9 @@ ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
     // cameras
     m_cameras = std::make_unique<ComponentManager<Camera>>();
 
-    // command encoders
-    m_commandEncoders = std::make_unique<ComponentManager<CommandEncoder>>();
+    // one recorder for every draw in the scene
+    m_commands = std::make_unique<CommandEncoder>(m_staticObjectsPipeline, m_commandBuffers,
+                                                  m_vulkanSwapchain, m_vulkanDevice);
 
     if (!m_createSemaphore || !m_destroySemaphore || !m_createFence || !m_destroyFence) {
         Util::CHECK_VK_RESULT(VK_ERROR_INITIALIZATION_FAILED, "Resolve scene synchronization entry points", []() {});
@@ -140,6 +142,15 @@ ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
 }
 
 ZenithVK::Graphics::Scene::~Scene() {
+    if (m_vulkanSwapchain != nullptr) {
+        // Staged copies reference textures and meshes owned below; retire them before destruction.
+        try {
+            m_vulkanSwapchain->GetUploader().flush();
+        } catch (const std::exception& error) {
+            __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
+                                "Pending uploads could not be retired during teardown: %s", error.what());
+        }
+    }
     m_renderablesMap.clear();
     destroyFrameSynchronization();
 }
@@ -213,7 +224,7 @@ void ZenithVK::Graphics::Scene::addComponent(EntityID entityId,
                                                         texturePath.string()));
     } else if constexpr (std::is_same_v<T, MeshManager>) {
         if (const auto* vertices = std::get_if<std::vector<Vertex>>(&optionals)) {
-            m_meshes->add(entityId, std::make_unique<MeshManager>(m_vulkanDevice, m_commandBuffers, *vertices));
+            m_meshes->add(entityId, std::make_unique<MeshManager>(m_vulkanDevice, m_vulkanSwapchain->GetUploader(), *vertices));
             return;
         }
         if (!std::get<std::string>(optionals).empty()) throw std::invalid_argument("Mesh component requires vertices");
@@ -225,7 +236,7 @@ void ZenithVK::Graphics::Scene::addComponent(EntityID entityId,
         };
 
         m_meshes->add(entityId,
-                      std::make_unique<MeshManager>(m_vulkanDevice, m_commandBuffers, vertices));
+                      std::make_unique<MeshManager>(m_vulkanDevice, m_vulkanSwapchain->GetUploader(), vertices));
     } else if constexpr (std::is_same_v<T, Camera>) {
         m_cameras->add(entityId, std::make_unique<Camera>(m_vulkanDevice, m_vulkanSwapchain,
                                                           m_objectDescriptorSets));
@@ -239,8 +250,8 @@ void ZenithVK::Graphics::Scene::addComponent(EntityID entityId,
         try {
             if (needsSampler) addComponent<Sampler2D>(entityId);
             if (needsTexture) addComponent<TextureLoader>(entityId, "dummy.jpg");
-            m_commandEncoders->add(entityId, std::make_unique<CommandEncoder>(m_staticObjectsPipeline,
-                    m_commandBuffers, m_vulkanSwapchain, m_vulkanDevice));
+            // The scene owns the only recorder, so a new draw only invalidates the cached buffers.
+            m_commands->invalidate();
         } catch (...) {
             if (needsTexture) m_textures->remove(entityId);
             if (needsSampler) m_samplers->remove(entityId);
@@ -266,9 +277,6 @@ T *ZenithVK::Graphics::Scene::GetComponent(EntityID entityId) {
     } else if constexpr (std::is_same_v<T, Camera>) {
         auto camera = m_cameras->Get(entityId);
         return camera;
-    } else if constexpr (std::is_same_v<T, CommandEncoder>) {
-        auto commandEncoder = m_commandEncoders->Get(entityId);
-        return commandEncoder;
     }
 
     // if entity dont have any component
@@ -322,14 +330,10 @@ template
 ZenithVK::Graphics::Camera *
 ZenithVK::Graphics::Scene::GetComponent<ZenithVK::Graphics::Camera>(EntityID);
 
-// command encoder
+// command encoder: only the finalization marker remains, the scene owns the recorder
 template
 void ZenithVK::Graphics::Scene::addComponent<ZenithVK::Graphics::CommandEncoder>(EntityID,
                                                                                  std::variant<std::string, std::vector<Vertex>>);
-
-template
-ZenithVK::Graphics::CommandEncoder *
-ZenithVK::Graphics::Scene::GetComponent<ZenithVK::Graphics::CommandEncoder>(EntityID);
 
 VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
                                              const std::function<void(Scene&)>& onUpdate) {
@@ -537,16 +541,25 @@ bool ZenithVK::Graphics::Scene::retirePresentFence(PresentFence& present) noexce
 void ZenithVK::Graphics::Scene::addObject(
         std::pair<std::string, std::unique_ptr<Renderable>> renderable) {
     if (!renderable.second) throw std::invalid_argument("Cannot add a null renderable");
-    if (m_renderablesMap.contains(renderable.first)) waitForDraws();
-    m_commandBuffers->invalidatePrimaries();
+    if (m_renderablesMap.contains(renderable.first)) {
+        waitForDraws();
+        // The replaced object is destroyed below, so its queued uploads must be retired first.
+        m_vulkanSwapchain->GetUploader().flush();
+    }
+    m_commands->invalidate();
+    Renderable* object = renderable.second.get();
     m_renderablesMap.insert_or_assign(std::move(renderable.first), std::move(renderable.second));
+    object->setInvalidationCallback([this]() { m_commands->invalidate(); });
 }
 
 bool ZenithVK::Graphics::Scene::removeObject(const std::string& tag) {
     const auto it = m_renderablesMap.find(tag);
     if (it == m_renderablesMap.end()) return false;
     waitForDraws();
-    m_commandBuffers->invalidatePrimaries();
+    // Pending staging may still reference this object's texture and mesh handles.
+    m_vulkanSwapchain->GetUploader().flush();
+    m_commands->invalidate();
+    it->second->setInvalidationCallback(nullptr);
     m_renderablesMap.erase(it);
     return true;
 }
@@ -571,18 +584,15 @@ void ZenithVK::Graphics::Scene::waitForDraws() {
 }
 
 void ZenithVK::Graphics::Scene::invalidateEntityDraws() {
-    m_commandBuffers->invalidatePrimaries();
-    for (EntityID id : m_entities) {
-        if (auto* encoder = m_commandEncoders->Get(id)) encoder->invalidate();
-    }
+    m_commands->invalidate();
 }
 
 bool ZenithVK::Graphics::Scene::removeEntity(EntityID id) {
     const auto it = std::ranges::find(m_entities, id);
     if (it == m_entities.end()) return false;
     waitForDraws();
+    m_vulkanSwapchain->GetUploader().flush();
     invalidateEntityDraws();
-    m_commandEncoders->remove(id);
     m_textures->remove(id);
     m_samplers->remove(id);
     m_meshes->remove(id);
@@ -603,12 +613,16 @@ bool ZenithVK::Graphics::Scene::removeEntity(EntityID id) {
 
 void ZenithVK::Graphics::Scene::prepareDraws(u32 imageIndex) {
     m_secondaryBuffersPerFrame.clear();
+    // Resources staged since the previous frame must be resident before their descriptors are read.
+    m_vulkanSwapchain->GetUploader().flush();
+    // One recording per image holds every draw: the engine submits one secondary buffer per
+    // frame instead of one per object, which is what keeps the path viable for large scenes.
+    m_commands->beginDraws(imageIndex);
     for (const auto& [tag, object] : m_renderablesMap) {
-        m_secondaryBuffersPerFrame.push_back(object->prepareDraw(imageIndex));
+        object->updateUniforms(imageIndex);
+        m_commands->appendDraw(imageIndex, object->drawResources());
     }
     for (EntityID id : m_entities) {
-        auto* encoder = m_commandEncoders->Get(id);
-        if (!encoder) continue;
         auto* camera = cameraFor(id);
         auto* texture = m_textures->Get(id);
         auto* transform = m_transforms->Get(id);
@@ -618,8 +632,11 @@ void ZenithVK::Graphics::Scene::prepareDraws(u32 imageIndex) {
                                 "Skipping entity draw because a required component is missing");
             continue;
         }
+        camera->GetUboCameraBuffer()->updateCameraBuffer(imageIndex, {1.0f, 2.0f, 2.0f});
+        transform->GetUboTransformBuffer()->updateTransformBuffer(imageIndex, transform->getModelMatrix());
         DrawResources draw{*camera, *texture, *transform, *mesh};
-        m_secondaryBuffersPerFrame.push_back(encoder->prepareDraw(imageIndex, draw));
+        m_commands->appendDraw(imageIndex, draw);
     }
+    m_secondaryBuffersPerFrame.push_back(m_commands->endDraws(imageIndex));
 }
 
