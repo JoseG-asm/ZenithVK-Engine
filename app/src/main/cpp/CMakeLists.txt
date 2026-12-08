@@ -141,13 +141,18 @@ if(NOT ZENITHVK_MAX_SAMPLES MATCHES "^(1|2|4|8|16|32|64)$")
 endif()
 option(ZENITHVK_SAMPLE_SHADING "Use full sample shading when supported" ON)
 option(ZENITHVK_BENCHMARK "Log per-phase frame percentiles and the measured environment" OFF)
-message(STATUS "ZenithVK native options: validation=${ZENITHVK_ENABLE_VULKAN_VALIDATION} gpuTiming=${ZENITHVK_GPU_TIMING} maxSamples=${ZENITHVK_MAX_SAMPLES} sampleShading=${ZENITHVK_SAMPLE_SHADING} benchmark=${ZENITHVK_BENCHMARK}")
+set(ZENITHVK_SWAPCHAIN_IMAGES "0" CACHE STRING "Benchmark-only override of the requested swapchain image count")
+if(NOT ZENITHVK_SWAPCHAIN_IMAGES MATCHES "^[0-9]+$")
+    message(FATAL_ERROR "zenithvkSwapchainImages must be a non-negative integer")
+endif()
+message(STATUS "ZenithVK native options: validation=${ZENITHVK_ENABLE_VULKAN_VALIDATION} gpuTiming=${ZENITHVK_GPU_TIMING} maxSamples=${ZENITHVK_MAX_SAMPLES} sampleShading=${ZENITHVK_SAMPLE_SHADING} benchmark=${ZENITHVK_BENCHMARK} swapchainImages=${ZENITHVK_SWAPCHAIN_IMAGES}")
 target_compile_definitions(${CMAKE_PROJECT_NAME}
         PRIVATE ZENITHVK_ENABLE_VULKAN_VALIDATION=$<BOOL:${ZENITHVK_ENABLE_VULKAN_VALIDATION}>
                 ZENITHVK_GPU_TIMING=$<BOOL:${ZENITHVK_GPU_TIMING}>
                 ZENITHVK_MAX_SAMPLES=${ZENITHVK_MAX_SAMPLES}
                 ZENITHVK_SAMPLE_SHADING=$<BOOL:${ZENITHVK_SAMPLE_SHADING}>
-                ZENITHVK_BENCHMARK=$<BOOL:${ZENITHVK_BENCHMARK}>)
+                ZENITHVK_BENCHMARK=$<BOOL:${ZENITHVK_BENCHMARK}>
+                ZENITHVK_SWAPCHAIN_IMAGES=${ZENITHVK_SWAPCHAIN_IMAGES})
 
 # Specifies libraries CMake should link to your target library. You
 # can link libraries from various origins, such as libraries defined in this

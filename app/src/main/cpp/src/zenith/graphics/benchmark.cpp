@@ -76,6 +76,7 @@ namespace ZenithVK::Graphics::Benchmark {
         Distribution g_presentSamples;
         Distribution g_prepareSamples;
         Distribution g_submitSamples;
+        Distribution g_presentCallSamples;
         Distribution g_otherSamples;
         Distribution g_gpuSamples;
         double g_capabilityCheckSum = 0.0;
@@ -113,6 +114,7 @@ namespace ZenithVK::Graphics::Benchmark {
             g_presentSamples.values.clear();
             g_prepareSamples.values.clear();
             g_submitSamples.values.clear();
+            g_presentCallSamples.values.clear();
             g_otherSamples.values.clear();
             g_gpuSamples.values.clear();
             g_capabilityCheckSum = 0.0;
@@ -125,6 +127,7 @@ namespace ZenithVK::Graphics::Benchmark {
         void report() {
             g_intervalSamples.sort();
             g_gpuSamples.sort();
+            g_presentCallSamples.sort();
             char interval[160];
             char gpu[160];
             g_intervalSamples.describe(interval, sizeof(interval));
@@ -135,11 +138,15 @@ namespace ZenithVK::Graphics::Benchmark {
                                 "BENCHMARK interval n=%u %s skipped=%u ms",
                                 static_cast<unsigned>(g_intervalSamples.values.size()), interval,
                                 static_cast<unsigned>(g_skipped));
+            // presentCall reports the vkQueuePresentKHR call itself; p99 exposes the tail where the
+            // presentation queue is full. other is the residual no phase covered.
             __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
                                 "BENCHMARK phases mean_ms fence=%.3f acquire=%.3f image=%.3f present=%.3f "
-                                "prepare=%.3f submit=%.3f other=%.3f wsiCheck=%.3f wsiMax=%.3f wsiCount=%u",
+                                "prepare=%.3f submit=%.3f presentCall=%.3f presentCallP99=%.3f other=%.3f "
+                                "wsiCheck=%.3f wsiMax=%.3f wsiCount=%u",
                                 g_fenceSamples.mean(), g_acquireSamples.mean(), g_imageSamples.mean(),
                                 g_presentSamples.mean(), g_prepareSamples.mean(), g_submitSamples.mean(),
+                                g_presentCallSamples.mean(), g_presentCallSamples.at(0.99),
                                 g_otherSamples.mean(), capabilityMean, g_capabilityCheckMax,
                                 static_cast<unsigned>(g_capabilityChecks));
             __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG, "BENCHMARK gpu n=%u %s ms",
@@ -188,15 +195,19 @@ namespace ZenithVK::Graphics::Benchmark {
         const double present = elapsed(Phase::ImageRetired, Phase::PresentSlot);
         const double prepare = elapsed(Phase::PresentSlot, Phase::Prepared);
         const double submit = elapsed(Phase::Prepared, Phase::Submitted);
+        // vkQueuePresentKHR is measured on its own: the call can block in the driver once the
+        // presentation queue has no free slot.
+        const double presentCall = elapsed(Phase::Submitted, Phase::Presented);
         g_fenceSamples.add(fence);
         g_acquireSamples.add(acquire);
         g_imageSamples.add(image);
         g_presentSamples.add(present);
         g_prepareSamples.add(prepare);
         g_submitSamples.add(submit);
-        // The remainder is the loop tail (capability poll and metric publication) plus whatever the
-        // scheduler took away from the thread.
-        const double other = g_interval - (fence + acquire + image + present + prepare + submit);
+        g_presentCallSamples.add(presentCall);
+        // The remainder is only what no phase covered: the loop tail (capability poll and metric
+        // publication) plus the time the scheduler took away from this thread.
+        const double other = g_interval - (fence + acquire + image + present + prepare + submit + presentCall);
         g_otherSamples.add(other > 0.0 ? other : 0.0);
         ++g_windowFrames;
         if (g_windowFrames >= SAMPLE_WINDOW) report();

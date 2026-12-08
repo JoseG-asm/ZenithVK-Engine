@@ -2,6 +2,7 @@
 
 #include "android/surface_android.h"
 #include "graphics/antialiasing/msaa.h"
+#include "graphics/benchmark.h"
 #include "graphics/buffers/depthbuffer.h"
 #include "graphics/commandbuffers/commandbuffer.h"
 #include "graphics/devices/device.h"
@@ -144,6 +145,15 @@ ZenithVK::Graphics::SwapchainDetails ZenithVK::Graphics::Swapchain::selectDetail
     if (caps.minImageCount < (caps.maxImageCount ? caps.maxImageCount : std::numeric_limits<u32>::max())) {
         ++details.requestedImageCount;
     }
+    // A benchmark build may pin the requested count so queue depth becomes an experimental variable
+    // under the same workload. Shipping builds keep the count derived from the surface capabilities.
+    if constexpr (Benchmark::ENABLED) {
+        constexpr u32 overrideCount = ZENITHVK_SWAPCHAIN_IMAGES;
+        if (overrideCount > 0) {
+            const u32 maxCount = caps.maxImageCount ? caps.maxImageCount : std::numeric_limits<u32>::max();
+            details.requestedImageCount = std::clamp(overrideCount, caps.minImageCount, maxCount);
+        }
+    }
     if (!caps.supportedCompositeAlpha) throw std::runtime_error("Surface has no composite alpha mode");
     details.compositeAlpha = static_cast<VkCompositeAlphaFlagBitsKHR>(1u << std::countr_zero(caps.supportedCompositeAlpha));
     return details;
@@ -195,10 +205,11 @@ void ZenithVK::Graphics::Swapchain::createSwapchain(VkExtent2D windowExtent, VkS
     if (m_swapChainImages.empty()) throw std::runtime_error("Swapchain returned no images");
     details.imageCount = static_cast<u32>(m_swapChainImages.size());
     __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
-                        "WSI window=%ux%u display=%ux%u image=%ux%u preTransform=%#x images=%u format=%d presentMode=%d",
+                        "WSI window=%ux%u display=%ux%u image=%ux%u preTransform=%#x images=%u requested=%u "
+                        "format=%d presentMode=%d",
                         windowExtent.width, windowExtent.height, details.displayExtent.width, details.displayExtent.height,
                         details.extent.width, details.extent.height, details.preTransform, details.imageCount,
-                        details.format.format, details.present_mode);
+                        details.requestedImageCount, details.format.format, details.present_mode);
 }
 
 VkImageView ZenithVK::Graphics::Swapchain::createImageView(VkImage image, VkFormat format, VkImageAspectFlags aspect) {
