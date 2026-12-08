@@ -1,0 +1,83 @@
+# Benchmark Builds and Frame Measurement
+
+This document defines the measurement instrument used to compare renderer revisions on a device. It does not define a performance target; it exists so a difference between two revisions can be attributed to a phase instead of to an impression.
+
+The instrument is opt-in at compile time (`zenithvkBenchmark=true`, definition `ZENITHVK_BENCHMARK`). When the option is off, [`benchmark.cpp`](../app/src/main/cpp/src/zenith/graphics/benchmark.cpp#L1-L3) compiles to an empty translation unit and every call site resolves to an inline no-op declared in [`benchmark.h`](../app/src/main/cpp/src/zenith/graphics/benchmark.h#L44-L50), so shipping builds pay nothing.
+
+## What One Run Records
+
+During initialization the renderer prints the measured environment. Afterwards it prints one report per window of completed submissions.
+
+```
+BENCHMARK state display=2400x970 image=970x2400 preTransform=0x4 images=4 presentMode=1 samples=4 sampleShading=1 validation=0 gpuTiming=1 maxSamples=64
+BENCHMARK interval n=600 p50=2.105 p95=2.480 p99=6.310 max=9.870 mean=2.240 skipped=0 ms
+BENCHMARK phases mean_ms fence=0.101 acquire=0.182 image=0.043 present=0.041 prepare=0.038 submit=0.026 wsiCheck=0.310 wsiMax=1.420 wsiCount=20
+BENCHMARK gpu n=597 p50=1.980 p95=2.210 p99=2.400 max=2.900 mean=1.995 ms
+```
+
+| Line | Meaning |
+| --- | --- |
+| `state` | Everything that changes the workload or the cost model. Two runs are comparable only when this line matches, except for `gpuTiming`, which must be identical in both runs but may be either value. |
+| `interval` | Time between consecutive entries of [`Scene::drawScene`](../app/src/main/cpp/src/zenith/core/components/scene.cpp#L334-L432), including iterations that end early. This is the **submission cadence**, not the displayed frame rate. `skipped` counts frames that returned before `vkQueuePresentKHR`. |
+| `phases` | Mean host time per phase. `fence`, `acquire`, `image`, `present`, `prepare`, and `submit` partition the marked section of one frame; `other` is what remains of the interval: the loop tail, the capability poll, metric publication, and scheduler time. `wsiCheck` is the mean cost of the surface-capability poll and `wsiCount` is how many polls the window contained. A poll only queries the driver when the window extent differs from the swapchain display extent. |
+| `gpu` | Distribution of render-pass spans reported by the GPU timing instrument. `n` is lower than the window when a sample was not yet available; a missing sample never blocks the host. |
+
+### Phases and Their Marks
+
+Each phase is one `steady_clock` pair taken at a boundary already present in the frame; the marks do not reorder or duplicate any Vulkan work.
+
+| Phase | Starts after | Ends at |
+| --- | --- | --- |
+| `fence` | frame entry | the slot fence was observed retired and the GPU sample for the completed submission was read |
+| `acquire` | slot fence | `vkAcquireNextImageKHR` returned a usable image |
+| `image` | acquire | the fence of the submission that last used this image retired |
+| `present` | image retired | the present fence of this image was retired and reset, or found not pending |
+| `prepare` | present slot ready | update callback, uniform writes, and `begin`/`end` of the primary buffer finished |
+| `submit` | recording finished | `vkQueueSubmit` returned |
+| - | submit | `vkQueuePresentKHR` returned; its cost is not reported separately |
+| `other` | the phases above | the next frame entry; it is the unmarked remainder of the interval (loop tail, capability poll, metric publication, scheduler time) |
+
+The `fence` bucket includes the non-blocking `vkGetQueryPoolResults` read, so leave `zenithvkGpuTiming` at the same value in both compared runs.
+
+### Window and Warmup
+
+The first 300 completed submissions are discarded because pipeline creation, shader-cache population, and clock ramp-up distort the first seconds. Each report then covers 600 completed submissions and resets its own distributions ([`WARMUP_FRAMES`, `SAMPLE_WINDOW`](../app/src/main/cpp/src/zenith/graphics/benchmark.cpp#L18-L20)). At roughly 2 ms per submission a report appears about every 1.2 s; the number is a sample count, not a duration.
+
+Benchmark builds also stop the demo rotation so the workload is identical between revisions. This is a deliberate deviation from normal demo behavior; it is not active in any other build.
+
+## Capturing a Run
+
+1. Build both revisions with identical properties: same variant, `zenithvkVulkanValidation=false`, `zenithvkGpuTiming` set the same way, and the default `zenithvkMaxSamples`/`zenithvkSampleShading`. Add `-PzenithvkBenchmark=true` to both.
+2. Confirm the configure log printed `benchmark=ON` and the native option line, then confirm the first `BENCHMARK state` line.
+3. Install, launch the Vulkan backend, leave the app in the foreground, and wait for at least three `interval` reports.
+4. Capture with `adb logcat -d -s ZenithVK:I`, keep the captured text, and record the device, Android version, ambient conditions, and whether the device was charging.
+5. Repeat the launch at least three times per revision. Compare medians of the per-window `p50` values, not the best single window.
+
+A window is only usable when `n=600`, `skipped=0`, and `gpu n` is close to 600. Discard and rerun otherwise.
+
+## Interpreting a Difference
+
+| Observation | Reading |
+| --- | --- |
+| `gpu` mean close to `interval` mean | The loop is limited by render-pass execution; host phases are a minority of the frame. |
+| `fence`, `acquire`, `image`, or `present` mean is a large share of `interval` | The host is blocked on queue or presentation serialization, not on CPU preparation. `present` dominant means the presentation engine or compositor is pacing the loop. |
+| `prepare` or `submit` mean grew | Host-side work regressed: traversal, uniform writes, or recording. Check whether recordings are still cached. |
+| `other` mean is a large share of `interval` | Time is lost outside the marked phases: loop tail, capability poll (`wsiCheck`), metric publication, or scheduler preemption. Compare against `wsiMax`/`wsiCount` before suspecting rendering. |
+| `interval p99` and `max` far above `p50`, `wsiMax` comparable to the spike | The periodic surface-capability poll explains the oscillation; its frequency is `wsiCount` per 600 frames. |
+| `skipped` above zero | Timeouts or aborts occurred; the window mixes aborted frames and is not a performance sample. |
+| `gpu n` well below 600 with no skip line | Samples were not ready at readback; timing is still non-blocking but the distribution is thinner. |
+
+Because `interval` measures submission cadence, a value of 400–600 per second on a device whose display refreshes at 60–120 Hz describes how often the loop submits, not how often a frame is scanned out. With `MAILBOX` presentation and several swapchain images the compositor can drop submissions. Treat `interval` as a throughput metric and use `dumpsys SurfaceFlinger --latency` or a Perfetto `gfx` trace to see displayed frames.
+
+## Changing the Workload Deliberately
+
+`zenithvkMaxSamples` and `zenithvkSampleShading` are the knobs that isolate the two largest fixed costs: multisample resolve and bandwidth, and per-sample fragment shading. A run with a lower sample count or without sample shading is an experiment that attributes cost; it is not an acceptable shipping configuration and must never be reported as a performance fix. Keep the compared configuration at the quality the project intends to ship.
+
+## Limitations
+
+- The instrument reports where time goes; it does not explain why a draw costs what it costs. Per-draw and per-attachment attribution needs GPU counters that this renderer does not collect.
+- The GPU span covers the render pass only. Acquire, submit, and present are host-side measurements and are not included.
+- Percentiles are per window; a window is 600 samples, so the tail is sampled coarsely.
+- Thermal throttling, other foreground GPU work, and charging state dominate long-running differences. Three short runs are more useful than one long one.
+- The GPU span steps with the power state: within a single run its `p50` can move by tens of percent (for example from 2.55 ms to 1.80 ms) while the clock ramps. That drift alone makes `interval mean` exceed `interval p50`, so compare per-window `p50` medians from runs in the same thermal and charging state instead of the mean of one drifting window.
+- The measurement assumes the tracked `gradle.properties` values are what the compared builds used. Read the `state` line instead of assuming.

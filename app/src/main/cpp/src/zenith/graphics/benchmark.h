@@ -1,0 +1,52 @@
+#pragma once
+
+#include "util.h"
+
+namespace ZenithVK::Graphics::Benchmark {
+
+#if ZENITHVK_BENCHMARK
+    inline constexpr bool ENABLED = true;
+#else
+    inline constexpr bool ENABLED = false;
+#endif
+
+    // Composition and attachment state that changes the measured workload. It is printed with every
+    // report so two runs can only be compared when these fields match.
+    struct Environment {
+        u32 displayWidth{};
+        u32 displayHeight{};
+        u32 imageWidth{};
+        u32 imageHeight{};
+        u32 preTransform{};
+        u32 imageCount{};
+        u32 presentMode{};
+        u32 samples{};
+    };
+
+    // Phases are marked in submission order; the module derives one duration per consecutive pair.
+    enum class Phase : u8 {
+        FrameBegin,     // entry of Scene::drawScene
+        SlotFence,      // slot fence retired, GPU timing collected
+        ImageAcquired,  // vkAcquireNextImageKHR returned
+        ImageRetired,   // previous submission of this image retired
+        PresentSlot,    // present fence of this image retired and reset
+        Prepared,       // update, UBO writes, recording and command buffer end finished
+        Submitted,      // vkQueueSubmit returned
+        Presented,      // vkQueuePresentKHR returned
+    };
+
+#if ZENITHVK_BENCHMARK
+    void SetEnvironment(const Environment& environment) noexcept;
+    void Mark(Phase phase) noexcept;
+    void EndFrame() noexcept;
+    void AddGpuSpan(double milliseconds) noexcept;
+    void AddCapabilityCheck(double milliseconds) noexcept;
+#else
+    inline void SetEnvironment(const Environment&) noexcept {}
+    inline void Mark(Phase) noexcept {}
+    inline void EndFrame() noexcept {}
+    inline void AddGpuSpan(double) noexcept {}
+    inline void AddCapabilityCheck(double) noexcept {}
+#endif
+
+}
