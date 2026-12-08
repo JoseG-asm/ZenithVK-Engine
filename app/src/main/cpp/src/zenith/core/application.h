@@ -19,7 +19,8 @@ namespace ZenithVK::Core {
 
     class Application : public IApplication {
     public:
-        Application(ANativeWindow* androidWindow, const std::string& assetDirectory);
+        Application(ANativeWindow* androidWindow, const std::string& assetDirectory,
+                    const Graphics::RendererConfig& config = Graphics::RendererConfig{});
         ~Application() override;
 
         void onInitRenderer() override;
@@ -29,6 +30,7 @@ namespace ZenithVK::Core {
     private:
         ANativeWindow* m_androidNativeWindow;
         std::string m_assetDirectory;
+        Graphics::RendererConfig m_config;
         std::unique_ptr<Graphics::Renderer> m_renderer;
     };
 }

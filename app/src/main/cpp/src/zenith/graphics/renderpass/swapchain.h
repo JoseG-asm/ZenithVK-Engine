@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/engine.h"
+#include "graphics/renderer_config.h"
 
 // forward declarations
 namespace ZenithVK::Android {
@@ -36,7 +37,7 @@ namespace ZenithVK::Graphics {
     class Swapchain {
     public:
         Swapchain(VkExtent2D windowExtent, Device* device, Android::Surface* surface, CommandBuffer* buffer,
-                  VkSwapchainKHR oldSwapchain = VK_NULL_HANDLE);
+                  const RendererConfig& config, VkSwapchainKHR oldSwapchain = VK_NULL_HANDLE);
         ~Swapchain();
         Swapchain(const Swapchain&) = delete;
         Swapchain& operator=(const Swapchain&) = delete;
@@ -91,6 +92,9 @@ namespace ZenithVK::Graphics {
 
         Device *m_vulkanDevice;
         Android::Surface *m_vulkanAndroidSurface;
+
+        // requested renderer preferences, kept by value so recreation negotiates the same policy
+        RendererConfig m_config;
 
         // swapchain components
         VkSwapchainKHR m_vulkanSwapChain = VK_NULL_HANDLE;

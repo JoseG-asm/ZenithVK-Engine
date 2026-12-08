@@ -11,8 +11,10 @@
 #include "graphics/util.h"
 
 ZenithVK::Graphics::Pipeline::Pipeline(Device *device, Swapchain *swapchain, DescriptorSet* descriptorSet,
-                                       const std::string &fragShaderPath,
-                                       const std::string &vertShaderPath) : m_vulkanDevice(device), m_targetSwapchain(swapchain), m_uboDescriptorSet(descriptorSet) {
+                                       const RendererConfig& config, const std::string &fragShaderPath,
+                                       const std::string &vertShaderPath) : m_vulkanDevice(device),
+                                       m_targetSwapchain(swapchain), m_config(config.requested),
+                                       m_uboDescriptorSet(descriptorSet) {
     m_destroyPipelineLayout = Driver::GetDriver().GetProcAddr<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout");
     m_destroyPipeline = Driver::GetDriver().GetProcAddr<PFN_vkDestroyPipeline>("vkDestroyPipeline");
     m_createPipelineLayout = Driver::GetDriver().GetProcAddr<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout");
@@ -116,8 +118,10 @@ void ZenithVK::Graphics::Pipeline::createGraphicsPipeline(VkShaderModule fragmen
     /* multisampling state msaa */
     configInfo.multisampleInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
     configInfo.multisampleInfo.rasterizationSamples = m_targetSwapchain->GetAntialiasingMethod<Msaa>()->GetSamplesCount();
-    configInfo.multisampleInfo.sampleShadingEnable = ZENITHVK_SAMPLE_SHADING && m_vulkanDevice->GetEnabledFeatures().sampleRateShading &&
-                                                     configInfo.multisampleInfo.rasterizationSamples != VK_SAMPLE_COUNT_1_BIT;
+    m_sampleShadingEnabled = RendererConfig::negotiateSampleShading(m_config,
+            m_vulkanDevice->GetEnabledFeatures().sampleRateShading,
+            configInfo.multisampleInfo.rasterizationSamples);
+    configInfo.multisampleInfo.sampleShadingEnable = m_sampleShadingEnabled;
     configInfo.multisampleInfo.minSampleShading = 1.0f; // Optional
     configInfo.multisampleInfo.pSampleMask = nullptr; // Optional
     configInfo.multisampleInfo.alphaToCoverageEnable = VK_FALSE; // Optional
@@ -194,10 +198,12 @@ void ZenithVK::Graphics::Pipeline::createGraphicsPipeline(VkShaderModule fragmen
         m_destroyPipelineLayout(device, m_vulkanPipelineLayout, nullptr);
         Util::CHECK_VK_RESULT(result, "vkCreateGraphicsPipelines");
     }
-    __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG, "GPU=%s samples=%u sampleShading=%u anisotropy=%u",
+    __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
+                        "GPU=%s samples=%u sampleShading=%u requestedSampleShading=%u anisotropy=%u",
                         m_vulkanDevice->GetProperties().deviceName,
                         static_cast<u32>(configInfo.multisampleInfo.rasterizationSamples),
-                        configInfo.multisampleInfo.sampleShadingEnable, m_vulkanDevice->GetEnabledFeatures().samplerAnisotropy);
+                        m_sampleShadingEnabled ? 1u : 0u, m_config.sampleShading ? 1u : 0u,
+                        m_vulkanDevice->GetEnabledFeatures().samplerAnisotropy);
 }
 
 void ZenithVK::Graphics::Pipeline::bind(VkCommandBuffer cmd) {

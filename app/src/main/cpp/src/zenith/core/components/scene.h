@@ -3,6 +3,7 @@
 #include "core/engine.h"
 
 #include "graphics/pipelines/shader.h"
+#include "graphics/renderer_config.h"
 
 #include <atomic>
 #include <functional>
@@ -34,7 +35,7 @@ namespace ZenithVK::Graphics {
     class Scene {
     public:
         Scene(Pipeline* pipeline, DescriptorSet* sets, Swapchain* swapchain, Device* device,
-              CommandBuffer* commandBuffer, const std::string& assetDirectory);
+              CommandBuffer* commandBuffer, const std::string& assetDirectory, const RendererConfig& config);
         ~Scene();
 
         Scene(const Scene&) = delete;
@@ -63,6 +64,11 @@ namespace ZenithVK::Graphics {
         // getters
         template<class T>
         T* GetComponent(EntityID entityId);
+
+        /// Frame slots actually allocated for this generation (requested value clamped to the image count).
+        [[nodiscard]] u32 GetFramesInFlight() const noexcept {
+            return m_framesInFlight;
+        }
 
     private:
         struct PresentFence {
@@ -94,15 +100,17 @@ namespace ZenithVK::Graphics {
         std::vector<VkCommandBuffer> m_secondaryBuffersPerFrame;
 
         // synchronization
-        static const int MAX_FRAMES_IN_FLIGHT = 2; // double buffer
+        // Frame slots are allocated from RendererConfig::requested.maxFramesInFlight, clamped to the
+        // swapchain image count. Frame slots and swapchain images are independent indices.
+        u32 m_framesInFlight = 2;
 
         std::vector<VkSemaphore> m_renderFinishedSemaphores; // One per swapchain image.
         std::vector<PresentFence> m_presentFences;
-        VkSemaphore m_imageAvailableSemaphores[MAX_FRAMES_IN_FLIGHT]{};
-        VkFence m_inFlightFences[MAX_FRAMES_IN_FLIGHT]{};
+        std::vector<VkSemaphore> m_imageAvailableSemaphores;
+        std::vector<VkFence> m_inFlightFences;
         // Drains an abandoned acquire without touching the slot's in-flight fence.
         VkFence m_acquireDrainFence = VK_NULL_HANDLE;
-        std::optional<u32> m_submittedImages[MAX_FRAMES_IN_FLIGHT]{};
+        std::vector<std::optional<u32>> m_submittedImages;
 
         // current frame in process
         size_t m_currentFrame = 0;
@@ -112,6 +120,9 @@ namespace ZenithVK::Graphics {
         std::vector<EntityID> m_entities;
         std::optional<EntityID> m_defaultCamera;
         std::string m_assetDirectory;
+
+        // renderer preferences used when the scene creates samplers for entities
+        RendererConfig m_config;
 
         // components
         std::unique_ptr<ComponentManager<Transform>> m_transforms;

@@ -98,7 +98,8 @@ namespace ZenithVK::Graphics::Benchmark {
         void logEnvironment() {
             __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
                                 "BENCHMARK state display=%ux%u image=%ux%u preTransform=%#x images=%u "
-                                "presentMode=%d samples=%u sampleShading=%d validation=%d gpuTiming=%d maxSamples=%d",
+                                "presentMode=%d requestedPresent=%d samples=%u requestedMaxSamples=%u "
+                                "requestedImages=%u sampleShading=%d framesInFlight=%u validation=%d gpuTiming=%d",
                                 static_cast<unsigned>(g_environment.displayWidth),
                                 static_cast<unsigned>(g_environment.displayHeight),
                                 static_cast<unsigned>(g_environment.imageWidth),
@@ -106,9 +107,14 @@ namespace ZenithVK::Graphics::Benchmark {
                                 static_cast<unsigned>(g_environment.preTransform),
                                 static_cast<unsigned>(g_environment.imageCount),
                                 static_cast<int>(g_environment.presentMode),
+                                static_cast<int>(g_environment.requestedPresentMode),
                                 static_cast<unsigned>(g_environment.samples),
-                                ZENITHVK_SAMPLE_SHADING ? 1 : 0, ZENITHVK_ENABLE_VULKAN_VALIDATION ? 1 : 0,
-                                ZENITHVK_GPU_TIMING ? 1 : 0, ZENITHVK_MAX_SAMPLES);
+                                static_cast<unsigned>(g_environment.requestedMaxSamples),
+                                static_cast<unsigned>(g_environment.requestedImages),
+                                g_environment.sampleShading ? 1 : 0,
+                                static_cast<unsigned>(g_environment.framesInFlight),
+                                ZENITHVK_ENABLE_VULKAN_VALIDATION ? 1 : 0,
+                                ZENITHVK_GPU_TIMING ? 1 : 0);
         }
 
         void resetWindow() {

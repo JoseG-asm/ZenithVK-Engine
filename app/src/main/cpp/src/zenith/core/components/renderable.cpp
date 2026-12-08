@@ -29,11 +29,13 @@ std::vector<ZenithVK::Graphics::Vertex> vertices = {
 ZenithVK::Graphics::Renderable::Renderable(Pipeline *pipeline, DescriptorSet *sets,
                                            Swapchain *swapchain, Device *device,
                                            CommandBuffer *commandBuffer,
-                                           const std::string &texturePath) : m_vulkanDevice(device) {
+                                           const std::string &texturePath,
+                                           const RendererConfig& config) : m_vulkanDevice(device),
+                                           m_config(config.requested) {
     // Recording moved to the scene, which batches every draw into one buffer per image.
     (void) pipeline;
     (void) commandBuffer;
-    m_textureSampler = std::make_unique<Sampler2D>(device);
+    m_textureSampler = std::make_unique<Sampler2D>(device, m_config);
     m_objectTexture = std::make_unique<TextureLoader>(device, sets, m_textureSampler.get(), swapchain, texturePath);
     m_objectTransform = std::make_unique<Transform>(device, swapchain, sets);
     m_mesh = std::make_unique<MeshManager>(device, swapchain->GetUploader(), vertices);

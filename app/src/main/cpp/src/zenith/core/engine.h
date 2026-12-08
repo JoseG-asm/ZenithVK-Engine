@@ -36,6 +36,8 @@
 #include <set>
 #include <any>
 
+#include "graphics/renderer_config.h"
+
 // glm
 #define GLM_FORCE_RADIANS
 #define GLM_FORCE_DEPTH_ZERO_TO_ONE
@@ -74,7 +76,9 @@ namespace ZenithVK::Core {
 
     class Engine : public IEngine {
     public:
-        Engine(ANativeWindow* androidWindow, const std::string& assetDirectory);
+        /// `config` carries the renderer preferences; the defaults match the previous behavior.
+        Engine(ANativeWindow* androidWindow, const std::string& assetDirectory,
+               const Graphics::RendererConfig& config = Graphics::RendererConfig{});
         ~Engine() override;
 
         void run() override;

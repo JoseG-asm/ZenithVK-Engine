@@ -39,12 +39,13 @@ ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
                                  ZenithVK::Graphics::Swapchain *swapchain,
                                  ZenithVK::Graphics::Device *device,
                                  ZenithVK::Graphics::CommandBuffer *commandBuffer,
-                                 const std::string& assetDirectory) :
+                                 const std::string& assetDirectory,
+                                 const RendererConfig& config) :
         m_staticObjectsPipeline(pipeline),
         m_objectDescriptorSets(sets),
         m_vulkanSwapchain(swapchain),
         m_vulkanDevice(device),
-        m_commandBuffers(commandBuffer), m_assetDirectory(assetDirectory) {
+        m_commandBuffers(commandBuffer), m_assetDirectory(assetDirectory), m_config(config) {
     // helpers functions first
     m_resetFences = Driver::GetDriver().GetProcAddr<PFN_vkResetFences>("vkResetFences");
     m_waitForFences = Driver::GetDriver().GetProcAddr<PFN_vkWaitForFences>("vkWaitForFences");
@@ -86,6 +87,15 @@ ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
     m_renderFinishedSemaphores.resize(imageCount, VK_NULL_HANDLE);
     if (device->HasPresentFences()) m_presentFences.resize(imageCount);
 
+    // Frame slots own one fence and one acquire semaphore each. More slots than swapchain images
+    // cannot be fed by the presentation engine, so the request is clamped to the image count.
+    m_framesInFlight = std::min(std::max(1u, m_config.requested.maxFramesInFlight), imageCount);
+    __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG, "Frame slots: requested=%u effective=%u images=%u",
+                        m_config.requested.maxFramesInFlight, m_framesInFlight, imageCount);
+    m_imageAvailableSemaphores.assign(m_framesInFlight, VK_NULL_HANDLE);
+    m_inFlightFences.assign(m_framesInFlight, VK_NULL_HANDLE);
+    m_submittedImages.assign(m_framesInFlight, std::nullopt);
+
     const auto checkCreation = [this](VkResult result, const char* operation) {
         if (result != VK_SUCCESS) {
             destroyFrameSynchronization();
@@ -101,7 +111,7 @@ ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
     fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
 
-    for (int slot = 0; slot < MAX_FRAMES_IN_FLIGHT; ++slot) {
+    for (u32 slot = 0; slot < m_framesInFlight; ++slot) {
         VkSemaphore imageAvailable = VK_NULL_HANDLE;
         checkCreation(m_createSemaphore(deviceHandle, &semInfo, nullptr, &imageAvailable),
                       "vkCreateSemaphore (image available)");
@@ -137,7 +147,10 @@ ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
                                    details.extent.width, details.extent.height,
                                    static_cast<u32>(details.preTransform), details.imageCount,
                                    static_cast<u32>(details.present_mode),
-                                   static_cast<u32>(m_vulkanSwapchain->GetAntialiasingMethod<Msaa>()->GetSamplesCount())});
+                                   static_cast<u32>(m_config.requested.presentMode),
+                                   static_cast<u32>(m_vulkanSwapchain->GetAntialiasingMethod<Msaa>()->GetSamplesCount()),
+                                   m_config.requested.maxSamples, m_config.requested.swapchainImages,
+                                   m_staticObjectsPipeline->IsSampleShadingEnabled(), m_framesInFlight});
     }
 }
 
@@ -172,7 +185,7 @@ void ZenithVK::Graphics::Scene::destroyFrameSynchronization() noexcept {
             m_destroySemaphore(deviceHandle, renderFinished, nullptr);
         }
     }
-    for (int slot = 0; slot < MAX_FRAMES_IN_FLIGHT; ++slot) {
+    for (u32 slot = 0; slot < m_framesInFlight; ++slot) {
         if (m_imageAvailableSemaphores[slot] != VK_NULL_HANDLE) {
             m_destroySemaphore(deviceHandle, m_imageAvailableSemaphores[slot], nullptr);
         }
@@ -204,7 +217,7 @@ void ZenithVK::Graphics::Scene::addComponent(EntityID entityId,
         m_transforms->add(entityId, std::make_unique<Transform>(m_vulkanDevice, m_vulkanSwapchain,
                                                                 m_objectDescriptorSets));
     } else if constexpr (std::is_same_v<T, Sampler2D>) {
-        auto sampler = std::make_unique<Sampler2D>(m_vulkanDevice);
+        auto sampler = std::make_unique<Sampler2D>(m_vulkanDevice, m_config.requested);
         if (auto* texture = m_textures->Get(entityId)) texture->bindSampler(sampler.get());
         m_samplers->add(entityId, std::move(sampler));
     } else if constexpr (std::is_same_v<T, TextureLoader>) {
@@ -431,12 +444,12 @@ VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
 #endif
     Benchmark::Mark(Benchmark::Phase::Presented);
 
-    m_currentFrame = (m_currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+    m_currentFrame = (m_currentFrame + 1) % m_framesInFlight;
     return presentResult == VK_SUCCESS ? acquireResult : presentResult;
 }
 
 VkResult ZenithVK::Graphics::Scene::waitForImageSubmission(u32 imageIndex, const std::atomic<bool>& running) {
-    for (int slot = 0; slot < MAX_FRAMES_IN_FLIGHT; ++slot) {
+    for (u32 slot = 0; slot < m_framesInFlight; ++slot) {
         if (m_submittedImages[slot] != imageIndex) {
             continue;
         }
@@ -575,7 +588,7 @@ ZenithVK::Graphics::Camera* ZenithVK::Graphics::Scene::cameraFor(EntityID id) {
 }
 
 void ZenithVK::Graphics::Scene::waitForDraws() {
-    for (size_t slot = 0; slot < MAX_FRAMES_IN_FLIGHT; ++slot) {
+    for (size_t slot = 0; slot < m_framesInFlight; ++slot) {
         if (!m_submittedImages[slot]) continue;
         Util::CHECK_VK_RESULT(m_waitForFences(m_vulkanDevice->GetDevice(), 1, &m_inFlightFences[slot], VK_TRUE, UINT64_MAX),
                               "vkWaitForFences (retire scene resources)");

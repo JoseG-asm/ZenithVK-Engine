@@ -52,7 +52,17 @@ Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_onSurfaceChanged
         if (!chars) return;
         const auto release = [&](const char* value) { env->ReleaseStringUTFChars(filesDirectory, value); };
         const std::unique_ptr<const char, decltype(release)> directory(chars, release);
-        auto engine = std::make_unique<Engine>(g_window.get(), directory.get());
+        ZenithVK::Graphics::RendererConfig config;
+        config.requested.swapchainImages = 8;
+        config.requested.maxFramesInFlight = 3;
+        config.requested.presentMode = ZenithVK::Graphics::RendererConfig::PresentMode::Mailbox;
+        config.requested.maxSamples = 64;
+        config.requested.sampleShading = true;
+        config.requested.anisotropicFiltering = true;
+        config.requested.maxAnisotropy = 0;
+        config.validate();
+
+        auto engine = std::make_unique<Engine>(g_window.get(), directory.get(), config);
         engine->run();
         g_engine = std::move(engine);
     } catch (const std::exception& error) {

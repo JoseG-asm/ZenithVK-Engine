@@ -172,7 +172,7 @@ $$
 
 If the clip coordinates are $(x_c,y_c,z_c,w_c)$, the perspective divide gives $(x_c/w_c,y_c/w_c,z_c/w_c)$, where $w_c=-z_{\mathrm{view}}$. A greater view distance reduces the projected X/Y magnitude for fixed view X/Y. View Z at `-0.1` maps to depth 0, and at `-200` maps to depth 1; the mapping between them is nonlinear. That is compatible with the active pipeline's depth clear of `1.0` and comparison `LESS`. Near and far must be positive with near less than far, and the display extent height must be nonzero for the aspect calculation.
 
-For the positive viewport extents used by [`Pipeline::createGraphicsPipeline`](../../app/src/main/cpp/src/zenith/graphics/pipelines/pipeline.cpp#L92-L99), framebuffer coordinates before rasterization sample placement are:
+For the positive viewport extents used by [`Pipeline::createGraphicsPipeline`](../../app/src/main/cpp/src/zenith/graphics/pipelines/pipeline.cpp#L94-L101), framebuffer coordinates before rasterization sample placement are:
 
 $$
 x_\mathrm{fb} = x_0 + W(1+x_\mathrm{ndc})/2,\qquad
@@ -197,7 +197,7 @@ This is the result for an identity model matrix. In the demo the animation callb
 
 ### Per-frame upload and animation
 
-After acquiring an image, waiting for its tracked graphics submission, and preparing the present fence, `Scene` invokes `onUpdate`. In [`Renderer::runFrames`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L187-L196), the callback borrows `"cube"` and uses:
+After acquiring an image, waiting for its tracked graphics submission, and preparing the present fence, `Scene` invokes `onUpdate`. In [`Renderer::runFrames`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L213-L222), the callback borrows `"cube"` and uses:
 
 $$
 \Delta\theta_y = \operatorname{radians}(45^\circ)\,\Delta t,

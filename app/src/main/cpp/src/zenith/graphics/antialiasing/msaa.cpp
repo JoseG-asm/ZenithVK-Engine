@@ -8,8 +8,8 @@
 #include <array>
 #include <bit>
 
-ZenithVK::Graphics::Msaa::Msaa(Device* device, Swapchain* swapchain)
-        : m_vulkanDevice(device), m_vulkanSwapChain(swapchain) {
+ZenithVK::Graphics::Msaa::Msaa(Device* device, Swapchain* swapchain, const RendererConfig::Requested& requested)
+        : m_vulkanDevice(device), m_vulkanSwapChain(swapchain), m_config(requested) {
     m_destroyImageView = device->GetDeviceFunction<PFN_vkDestroyImageView>("vkDestroyImageView");
     m_destroyImage = device->GetDeviceFunction<PFN_vkDestroyImage>("vkDestroyImage");
     m_freeMemory = device->GetDeviceFunction<PFN_vkFreeMemory>("vkFreeMemory");
@@ -40,7 +40,7 @@ void ZenithVK::Graphics::Msaa::createColorImageMsaa() {
     // At 1x color is the WSI image itself; no transient color image is needed.
     const auto colorCounts = supportedSamples(details.format.format, COLOR_USAGE) | VK_SAMPLE_COUNT_1_BIT;
     const auto allowed = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts &
-                         colorCounts & (2u * ZENITHVK_MAX_SAMPLES - 1u);
+                         colorCounts & RendererConfig::sampleMask(m_config);
     constexpr std::array DEPTH_FORMATS{VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT,
                                       VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D16_UNORM};
     for (const VkFormat format : DEPTH_FORMATS) {
@@ -52,6 +52,9 @@ void ZenithVK::Graphics::Msaa::createColorImageMsaa() {
         }
     }
     if (m_depthFormat == VK_FORMAT_UNDEFINED) throw std::runtime_error("No compatible depth attachment for this extent");
+    __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
+                        "MSAA requestedLimit=%u negotiatedSamples=%u depthFormat=%d",
+                        m_config.maxSamples, static_cast<u32>(m_maxSamples), static_cast<int>(m_depthFormat));
     if (m_maxSamples == VK_SAMPLE_COUNT_1_BIT) return;
     m_colorImageViewMsaa = m_vulkanSwapChain->createAttachment(details.format.format, m_maxSamples, COLOR_USAGE,
             VK_IMAGE_ASPECT_COLOR_BIT, m_colorImageMsaa, m_colorImageMsaaMemory);

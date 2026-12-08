@@ -9,7 +9,7 @@ The instrument is opt-in at compile time (`zenithvkBenchmark=true`, definition `
 During initialization the renderer prints the measured environment. Afterwards it prints one report per window of completed submissions.
 
 ```
-BENCHMARK state display=2400x970 image=970x2400 preTransform=0x4 images=4 presentMode=1 samples=4 sampleShading=1 validation=0 gpuTiming=1 maxSamples=64
+BENCHMARK state display=2400x970 image=970x2400 preTransform=0x4 images=6 presentMode=1 requestedPresent=1 samples=4 requestedMaxSamples=64 requestedImages=0 sampleShading=1 framesInFlight=2 validation=0 gpuTiming=1
 BENCHMARK interval n=600 p50=2.105 p95=2.480 p99=6.310 max=9.870 mean=2.240 skipped=0 ms
 BENCHMARK phases mean_ms fence=0.101 acquire=0.182 image=0.043 present=0.041 prepare=0.038 submit=0.026 presentCall=0.118 presentCallP99=0.420 other=0.240 wsiCheck=0.310 wsiMax=1.420 wsiCount=20
 BENCHMARK gpu n=597 p50=1.980 p95=2.210 p99=2.400 max=2.900 mean=1.995 ms
@@ -17,8 +17,8 @@ BENCHMARK gpu n=597 p50=1.980 p95=2.210 p99=2.400 max=2.900 mean=1.995 ms
 
 | Line | Meaning |
 | --- | --- |
-| `state` | Everything that changes the workload or the cost model. Two runs are comparable only when this line matches, except for `gpuTiming`, which must be identical in both runs but may be either value. |
-| `interval` | Time between consecutive entries of [`Scene::drawScene`](../app/src/main/cpp/src/zenith/core/components/scene.cpp#L338-L436), including iterations that end early. This is the **submission cadence**, not the displayed frame rate. `skipped` counts frames that returned before `vkQueuePresentKHR`. |
+| `state` | Everything that changes the workload or the cost model. Two runs are comparable only when this line matches, except for `gpuTiming`, which must be identical in both runs but may be either value. `framesInFlight` is the effective frame-slot count (requested clamped to the image count), so a revision that changes it is not comparable at the same queue depth. |
+| `interval` | Time between consecutive entries of [`Scene::drawScene`](../app/src/main/cpp/src/zenith/core/components/scene.cpp#L342-L440), including iterations that end early. This is the **submission cadence**, not the displayed frame rate. `skipped` counts frames that returned before `vkQueuePresentKHR`. |
 | `phases` | Mean host time per phase. `fence`, `acquire`, `image`, `present`, `prepare`, `submit`, `presentCall`, and `other` partition one full frame cycle; `presentCall` is the `vkQueuePresentKHR` call itself and its `p99` exposes the tail where the presentation queue has no free slot. `other` is measured directly as the time between the last present returning and the next frame entry, so `interval = Σ phases + other` holds exactly for every accounted frame instead of leaving an unassigned remainder. `wsiCheck` is the mean cost of the surface-capability poll and `wsiCount` is how many polls the window contained. A poll only queries the driver when the window extent differs from the swapchain display extent. |
 | `gpu` | Distribution of render-pass spans reported by the GPU timing instrument. `n` is lower than the window when a sample was not yet available; a missing sample never blocks the host. |
 
@@ -47,8 +47,8 @@ Benchmark builds also stop the demo rotation so the workload is identical betwee
 
 ## Capturing a Run
 
-1. Build both revisions with identical properties: same variant, `zenithvkVulkanValidation=false`, `zenithvkGpuTiming` set the same way, and the default `zenithvkMaxSamples`/`zenithvkSampleShading`. Leave `zenithvkSwapchainImages` at `0` unless the run is the queue-depth experiment. Add `-PzenithvkBenchmark=true` to both.
-2. Confirm the configure log printed `benchmark=ON` and the native option line, then confirm the first `BENCHMARK state` line.
+1. Build both revisions with identical properties: same variant, `zenithvkVulkanValidation=false`, `zenithvkGpuTiming` set the same way, the default `RendererConfig` (automatic image count, `Mailbox` present mode, 64-sample limit, sample shading and anisotropic filtering on), and `-PzenithvkBenchmark=true` in both.
+2. Confirm the configure log printed `benchmark=ON` and the native option line, then confirm the first `BENCHMARK state` line and the `Renderer config requested: ... | negotiated: ...` line.
 3. Install, launch the Vulkan backend, leave the app in the foreground, and wait for at least three `interval` reports.
 4. Capture with `adb logcat -d -s ZenithVK:I`, keep the captured text, and record the device, Android version, ambient conditions, and whether the device was charging.
 5. Repeat the launch at least three times per revision. Compare medians of the per-window `p50` values, not the best single window.
@@ -72,11 +72,13 @@ Because `interval` measures submission cadence, a value of 400–600 per second 
 
 ## Changing the Workload Deliberately
 
-`zenithvkMaxSamples` and `zenithvkSampleShading` are the knobs that isolate the two largest fixed costs: multisample resolve and bandwidth, and per-sample fragment shading. A run with a lower sample count or without sample shading is an experiment that attributes cost; it is not an acceptable shipping configuration and must never be reported as a performance fix. Keep the compared configuration at the quality the project intends to ship.
+`RendererConfig::requested.maxSamples` and `requested.sampleShading` are the fields that isolate the two largest fixed costs: multisample resolve and bandwidth, and per-sample fragment shading. A run with a lower sample count or without sample shading is an experiment that attributes cost; it is not an acceptable shipping configuration and must never be reported as a performance fix. Keep the compared configuration at the quality the project intends to ship. Because the configuration is native, comparing a non-default value requires building a revision whose initialization passes `RendererConfig` with that field changed; the `BENCHMARK state` line records the requested and negotiated values so the capture identifies itself.
 
 ### Controlling swapchain queue depth
 
-`zenithvkSwapchainImages` replaces the derived request with an explicit image count for a benchmark build; `0` keeps the derived value. The derived request is `minImageCount + 1` for `FIFO` and `max(minImageCount, 6)` for `MAILBOX`, clamped to `maxImageCount` in both cases; the deeper `MAILBOX` queue exists because the presentation engine may replace a pending image instead of scanning it out, so extra images keep `acquire` from stalling on a queue the compositor has not drained. The request is clamped to `minImageCount`/`maxImageCount`, so the driver may still return a different count than requested. Both are printed: the creation line carries `images=` (returned by the driver) and `requested=` (passed to `vkCreateSwapchainKHR`), and `BENCHMARK state` carries `images=`.
+`RendererConfig::requested.swapchainImages` replaces the derived request with an explicit image count; `0` keeps the derived value. The derived request is `minImageCount + 1` for FIFO-style modes and `max(minImageCount, 6)` for `MAILBOX`, clamped to `maxImageCount` in both cases; the deeper `MAILBOX` queue exists because the presentation engine may replace a pending image instead of scanning it out, so extra images keep `acquire` from stalling on a queue the compositor has not drained. The request is clamped to `minImageCount`/`maxImageCount`, so the driver may still return a different count than requested. Both are printed: the creation line carries `images=` (returned by the driver), `requested=` (passed to `vkCreateSwapchainKHR`) and `requestedPresent=`, and `BENCHMARK state` carries `images=`, `requestedImages=` and `requestedPresent=`.
+
+`RendererConfig::requested.maxFramesInFlight` is a separate knob: it sets how many submission slots (fences and acquire semaphores) the scene allocates, clamped to the swapchain image count. Frame slots and swapchain images are distinct indices, so changing the slot count changes host/GPU overlap without touching the render pass. The effective value appears as `framesInFlight=` in `BENCHMARK state` and as `Frame slots: requested=... effective=... images=...` in the initialization log. Keep it identical between compared runs.
 
 This knob changes queue depth, not rendering: the render pass, its attachments, and the resolve path are untouched, so the GPU span is expected to stay the same. Its evidence value is in `acquire` and `presentCall`. Compare runs that differ only in this property; the state lines will differ in `images`, which is the controlled variable.
 

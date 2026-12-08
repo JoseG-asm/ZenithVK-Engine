@@ -8,14 +8,14 @@
 
 ### What Scene owns
 
-[`Scene::Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L37-L143) borrows `Pipeline`, `DescriptorSet`, `Swapchain`, `Device`, and `CommandBuffer` from the renderer. It owns:
+[`Scene::Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L37-L146) borrows `Pipeline`, `DescriptorSet`, `Swapchain`, `Device`, and `CommandBuffer` from the renderer. It owns:
 
 - `m_renderablesMap`, an `unordered_map` from string tag to `unique_ptr<Renderable>`, and a scratch list that carries the current image's single secondary handle.
 - An `Entity` ID generator, the list of entity IDs, an optional default camera ID, and five `ComponentManager<T>` instances for `Transform`, `Sampler2D`, `TextureLoader`, `MeshManager`, and `Camera`. The managers are constructed even though the demo does not add entities.
 - One `CommandEncoder` for the whole scene. It allocates one secondary per swapchain image and records every draw of that image into it, so the command buffer count does not grow with the number of objects.
 - One acquire semaphore and one initially signaled fence per graphics slot, one initially signaled fence used only to drain an abandoned acquire, one render-finished semaphore per actual swapchain image, one present-retirement fence per image when present fences are available, and the last outstanding image association per slot. [Frame Lifecycle](frame-lifecycle-and-synchronization.md#resource-indexing) documents how those handles are used.
 
-[`Scene::~Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L144-L157) clears the active renderables and destroys the synchronization objects; its owned members are then destroyed. [`destroyFrameSynchronization`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L158-L188) retires any still-pending present fence before destroying it, then destroys present fences, per-image render-finished semaphores, slot semaphores and fences, and the drain fence. This fallback exists for construction failures; normal teardown relies on the renderer's [shutdown ordering](engine-lifecycle-and-ownership.md#teardown), and the device, pool, and borrowed contexts must still exist during these destructors.
+[`Scene::~Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L148-L161) clears the active renderables and destroys the synchronization objects; its owned members are then destroyed. [`destroyFrameSynchronization`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L162-L192) retires any still-pending present fence before destroying it, then destroys present fences, per-image render-finished semaphores, slot semaphores and fences, and the drain fence. This fallback exists for construction failures; normal teardown relies on the renderer's [shutdown ordering](engine-lifecycle-and-ownership.md#teardown), and the device, pool, and borrowed contexts must still exist during these destructors.
 
 ```mermaid
 classDiagram
@@ -69,7 +69,7 @@ classDiagram
 
 ### The active Renderable path
 
-In [`Renderer::createSwapchainResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L95-L99), after creating `Scene`, the renderer constructs one `Renderable` with the path for `statue.jpg` and passes it to `addObject` under the tag `"cube"`. Its name is not a primitive type: [the vertex data](../../app/src/main/cpp/src/zenith/core/components/renderable.cpp#L22-L27) contain four positions at `z = 0`, with `x` and `y` each at `±0.5`. The renderer draws a textured quad as a triangle strip.
+In [`Renderer::createSwapchainResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L99-L103), after creating `Scene`, the renderer constructs one `Renderable` with the path for `statue.jpg` and passes it to `addObject` under the tag `"cube"`. Its name is not a primitive type: [the vertex data](../../app/src/main/cpp/src/zenith/core/components/renderable.cpp#L22-L27) contain four positions at `z = 0`, with `x` and `y` each at `±0.5`. The renderer draws a textured quad as a triangle strip.
 
 Walk through [`Renderable::Renderable`](../../app/src/main/cpp/src/zenith/core/components/renderable.cpp#L29-L41):
 
@@ -87,7 +87,7 @@ Walk through [`Renderable::Renderable`](../../app/src/main/cpp/src/zenith/core/c
 | `Sampler2D` and `TextureLoader` | Define sampling, upload decoded texels, and supply the texture set. | The loader owns the image and view but borrows the sampler; the pool supplies the texture set. |
 | `CommandEncoder` | Record and cache every draw of one image. | Borrows mesh, texture, camera, and transform through `DrawResources` for each appended draw. Its per-image secondaries are referenced by the matching primary. |
 
-Source: [scene.cpp, moving the renderable into the tag map](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L541-L554).
+Source: [scene.cpp, moving the renderable into the tag map](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L545-L558).
 
 ```cpp
 void ZenithVK::Graphics::Scene::addObject(
@@ -123,7 +123,7 @@ sequenceDiagram
 
 ### Scene participation in the frame
 
-After acquiring image `i`, waiting for any tracked prior reader, and preparing the present fence, [`Scene::drawScene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L338-L436) invokes the renderer's callback, which borrows `"cube"` and advances its rotation. [`Scene::prepareDraws`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L614-L642) then builds the image's single recording:
+After acquiring image `i`, waiting for any tracked prior reader, and preparing the present fence, [`Scene::drawScene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L342-L440) invokes the renderer's callback, which borrows `"cube"` and advances its rotation. [`Scene::prepareDraws`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L618-L646) then builds the image's single recording:
 
 1. Call `m_commands->beginDraws(i)`. It reuses the cached recording when the image was not invalidated.
 2. For every `Renderable` in the tag map, call `object->updateUniforms(i)` to publish its camera and transform UBOs, then `appendDraw(i, object->drawResources())`.
@@ -138,7 +138,7 @@ During normal startup the scene and resources are assembled before the render th
 
 [`Entity::createEntity`](../../app/src/main/cpp/src/zenith/core/components/entity.cpp#L3-L5) returns `next++`; it is an ID generator, not a base class representing an object hierarchy. `Scene::newEntity()` appends the ID to `m_entities`. `ComponentManager<T>` is a typed `unordered_map<EntityID, unique_ptr<T>>`: `add` transfers ownership or replaces the prior entry, `remove` erases and destroys, `has` checks membership, and `Get` returns a borrowed pointer or null for a missing match. A borrow cannot remain valid after its owner has replaced or erased the component. There is no generation or coordinated entity-removal mechanism beyond the `Scene` helper.
 
-Source: [scene.cpp, `newEntity`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L189-L197).
+Source: [scene.cpp, `newEntity`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L193-L201).
 
 ```cpp
 EntityID ZenithVK::Graphics::Scene::newEntity() {
@@ -174,7 +174,7 @@ T* Get(EntityID e) {
 }
 ```
 
-[`Scene::addComponent<T>` and `GetComponent<T>`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L198-L336) dispatch to those managers through `if constexpr` branches. The supported types are explicit; the definitions are in `scene.cpp` and the explicit instantiations define the compiled API surface. This is a small typed storage mechanism, not automatic discovery of arbitrary components or systems.
+[`Scene::addComponent<T>` and `GetComponent<T>`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L202-L340) dispatch to those managers through `if constexpr` branches. The supported types are explicit; the definitions are in `scene.cpp` and the explicit instantiations define the compiled API surface. This is a small typed storage mechanism, not automatic discovery of arbitrary components or systems.
 
 | Branch of `addComponent<T>` | What the code actually does |
 | --- | --- |
@@ -185,9 +185,9 @@ T* Get(EntityID e) {
 | `CommandEncoder` | Acts as the finalization marker of a draw entity: it requires the entity or default camera, a transform, and a mesh; otherwise it throws. It creates a sampler and a texture from `dummy.jpg` when missing, invalidates the scene's recordings so the new draw is recorded, and removes the temporary components if construction throws. It does not allocate a command buffer per entity. |
 | Replacement in general | Waits for tracked submissions, invalidates the scene recordings, then constructs the new component. A throwing constructor can leave the old component in place. |
 
-The camera lookup uses [`Scene::cameraFor`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L572-L576): the entity's camera if it has one, otherwise `m_defaultCamera`. This is how an entity with a transform, mesh, texture, and encoder but no local camera can draw through the scene default.
+The camera lookup uses [`Scene::cameraFor`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L576-L580): the entity's camera if it has one, otherwise `m_defaultCamera`. This is how an entity with a transform, mesh, texture, and encoder but no local camera can draw through the scene default.
 
-[`Scene::removeEntity`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L590-L613) waits for submitted work, invalidates the scene recordings, removes texture, sampler, mesh, transform, and camera, and erases the ID. If the removed entity owned the default camera, the scene selects the first remaining entity that has one, or clears the default. Removal is therefore safe with respect to recorded secondaries, provided the wait could confirm completion.
+[`Scene::removeEntity`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L594-L617) waits for submitted work, invalidates the scene recordings, removes texture, sampler, mesh, transform, and camera, and erases the ID. If the removed entity owned the default camera, the scene selects the first remaining entity that has one, or clears the default. Removal is therefore safe with respect to recorded secondaries, provided the wait could confirm completion.
 
 ```mermaid
 flowchart TB
@@ -212,7 +212,7 @@ flowchart TB
 
 ### Presentation confirmation
 
-[`Scene::waitForPresentation`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L479-L486) visits every present fence marked pending and waits with a two-second budget per fence. Device loss counts as retirement. The renderer calls it before destroying a swapchain generation; a false result makes teardown abandon the generation instead of destroying it. This function is separate from `vkDeviceWaitIdle`, which does not prove that the presentation engine released a semaphore or the swapchain.
+[`Scene::waitForPresentation`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L483-L490) visits every present fence marked pending and waits with a two-second budget per fence. Device loss counts as retirement. The renderer calls it before destroying a swapchain generation; a false result makes teardown abandon the generation instead of destroying it. This function is separate from `vkDeviceWaitIdle`, which does not prove that the presentation engine released a semaphore or the swapchain.
 
 ## Vulkan Contract
 

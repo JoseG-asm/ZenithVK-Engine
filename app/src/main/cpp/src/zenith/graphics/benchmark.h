@@ -19,8 +19,13 @@ namespace ZenithVK::Graphics::Benchmark {
         u32 imageHeight{};
         u32 preTransform{};
         u32 imageCount{};
-        u32 presentMode{};
-        u32 samples{};
+        u32 presentMode{};          // negotiated VkPresentModeKHR
+        u32 requestedPresentMode{}; // RendererConfig::PresentMode preference
+        u32 samples{};              // negotiated coverage samples
+        u32 requestedMaxSamples{};  // RendererConfig upper bound
+        u32 requestedImages{};      // RendererConfig image count, 0 when automatic
+        bool sampleShading{};       // sample shading effectively enabled on the pipeline
+        u32 framesInFlight{};       // frame slots allocated by Scene (requested clamp included)
     };
 
     // Phases are marked in submission order; the module derives one duration per consecutive pair.

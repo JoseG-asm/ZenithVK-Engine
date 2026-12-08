@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/engine.h"
+#include "graphics/renderer_config.h"
 
 #include <functional>
 
@@ -26,7 +27,9 @@ namespace ZenithVK::Graphics {
 namespace ZenithVK::Graphics {
     class Renderable {
     public:
-        Renderable(Pipeline* pipeline, DescriptorSet* sets, Swapchain* swapchain, Device* device, CommandBuffer* commandBuffer, const std::string& texturePath);
+        Renderable(Pipeline* pipeline, DescriptorSet* sets, Swapchain* swapchain, Device* device,
+                   CommandBuffer* commandBuffer, const std::string& texturePath,
+                   const RendererConfig& config);
         ~Renderable();
 
         Transform* GetTransform() {
@@ -65,6 +68,9 @@ namespace ZenithVK::Graphics {
         std::unique_ptr<MeshManager> m_mesh;
 
         std::function<void()> m_invalidateRecordings;
+
+        // requested renderer preferences used to create this object's sampler
+        RendererConfig::Requested m_config;
 
     };
 }

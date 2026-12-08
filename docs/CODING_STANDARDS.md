@@ -8,7 +8,7 @@ These standards apply to first-party C++ code. Required conventions govern new a
 
 - Target standard C++26 with compiler extensions disabled, as configured in [CMakeLists.txt](../app/src/main/cpp/CMakeLists.txt#L5-L10).
 - Use PascalCase for types (`DepthBuffer`, `PipelineConfigInfo`), lowerCamelCase for operations, parameters, and locals (`recordCommands`, `imageCount`), and `m_` followed by lowerCamelCase for private state (`m_vulkanDevice`). Keep data fields such as `imageCount` and `dirty` unprefixed. Follow existing accessor families such as `Get...` and `Set...`; preserve API and ABI names, including JNI exports.
-- Use upper snake case for named configuration constants, as in `MAX_FRAMES_IN_FLIGHT`. Keep existing type aliases such as `u32` and `EntityID` where the surrounding code uses them. Follow the component's namespace: `Scene`, for example, is in `ZenithVK::Graphics` even though it lives under `core/components`.
+- Use upper snake case for named configuration constants, as in `FRAME_WAIT_TIMEOUT_NS`. Keep existing type aliases such as `u32` and `EntityID` where the surrounding code uses them. Follow the component's namespace: `Scene`, for example, is in `ZenithVK::Graphics` even though it lives under `core/components`.
 - Indent with four spaces and put opening braces on the same line. In new files, write pointer and reference declarations like `Device* device` and `const Vertex& vertex`. Match nearby code where spacing varies, and keep unrelated formatting out of a change.
 - Use `#pragma once` in new headers and include a translation unit's own header first when it has one. Keep declarations and short accessors in headers and non-template resource setup and teardown in the matching source file. Use forward declarations where sufficient and include the headers needed by new code directly. See [renderer.h](../app/src/main/cpp/src/zenith/graphics/renderer.h) for the declaration layout. Register new native translation units in `ZENITH_SOURCES` in [CMakeLists.txt](../app/src/main/cpp/CMakeLists.txt).
 - Write names and comments in English. Use short comments to explain non-obvious contracts such as shader bindings, ownership, and synchronization. For example, [transform.h](../app/src/main/cpp/src/zenith/core/components/transform.h#L13-L17) records the shader set and binding for `ObjectTransform`.
@@ -21,7 +21,7 @@ These standards apply to first-party C++ code. Required conventions govern new a
 
 ### Vulkan contracts
 
-- Use the existing `Driver` and typed `PFN_vk*` dispatch. Resolve entry points at the appropriate scope and verify required entry points before calling them. Value-initialize Vulkan structs, set `sType` where required, and keep flags, layouts, and bindings explicit. [Sampler2D::createTextureSampler](../app/src/main/cpp/src/zenith/graphics/textures/sampler2d.cpp#L18-L38) illustrates this setup style.
+- Use the existing `Driver` and typed `PFN_vk*` dispatch. Resolve entry points at the appropriate scope and verify required entry points before calling them. Value-initialize Vulkan structs, set `sType` where required, and keep flags, layouts, and bindings explicit. [Sampler2D::createTextureSampler](../app/src/main/cpp/src/zenith/graphics/textures/sampler2d.cpp#L20-L48) illustrates this setup style.
 - Check `VkResult` where the outcome is handled, and use returned handles or indices only when the result makes them valid. Use `Util::CHECK_VK_RESULT` for operations where a non-success result is fatal; handle recoverable acquire and present outcomes in the swapchain flow. Check device requirements and descriptor pool capacity when changing resource creation. Keep C++ exceptions from escaping JNI entry points.
 - Keep frame slots, swapchain image indices, and presentation completion distinct. Write mapped data before submitting work that reads it, and wait for prior use before overwriting it. Track presentation semaphore reuse separately from graphics submission completion. When changing buffer layouts or descriptor bindings, keep the C++ definitions, pipeline layout, and shaders in sync.
 
@@ -31,7 +31,7 @@ These standards apply to first-party C++ code. Required conventions govern new a
 
 - Adopt modern language and library features, including C++26 features new to this repository, when they clarify a contract, simplify ownership or control flow, or improve performance. Check support in both the compiler and standard library of the pinned Android NDK.
 - Use `auto` where the initializer makes the type clear or the exact type is incidental, such as iterators and lambdas. Keep types explicit at Vulkan and JNI boundaries and where width or conversion matters.
-- Use templates, concepts, and `constexpr` when they express a real compile-time contract. Explicit instantiation in the `.cpp`, as in [Scene](../app/src/main/cpp/src/zenith/core/components/scene.cpp#L289-L336), is an option when the supported type set is deliberately closed. Keep the abstraction proportional to the problem.
+- Use templates, concepts, and `constexpr` when they express a real compile-time contract. Explicit instantiation in the `.cpp`, as in [Scene](../app/src/main/cpp/src/zenith/core/components/scene.cpp#L293-L340), is an option when the supported type set is deliberately closed. Keep the abstraction proportional to the problem.
 
 ### Android rendering performance
 

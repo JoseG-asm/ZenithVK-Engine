@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/engine.h"
+#include "graphics/renderer_config.h"
 
 // forward declarations
 namespace ZenithVK::Graphics {
@@ -11,7 +12,7 @@ namespace ZenithVK::Graphics {
 namespace ZenithVK::Graphics {
     class Msaa {
     public:
-        Msaa(Device* device, Swapchain* swapchain);
+        Msaa(Device* device, Swapchain* swapchain, const RendererConfig::Requested& requested);
         ~Msaa();
         Msaa(const Msaa&) = delete;
         Msaa& operator=(const Msaa&) = delete;
@@ -31,6 +32,9 @@ namespace ZenithVK::Graphics {
     private:
         Device* m_vulkanDevice;
         Swapchain* m_vulkanSwapChain;
+
+        // requested renderer preferences for the coverage-sample negotiation
+        RendererConfig::Requested m_config;
 
         // max samples per pixel
         VkSampleCountFlagBits m_maxSamples = VK_SAMPLE_COUNT_1_BIT;

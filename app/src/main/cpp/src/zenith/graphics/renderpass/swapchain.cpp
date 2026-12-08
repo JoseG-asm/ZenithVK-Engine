@@ -2,7 +2,6 @@
 
 #include "android/surface_android.h"
 #include "graphics/antialiasing/msaa.h"
-#include "graphics/benchmark.h"
 #include "graphics/buffers/depthbuffer.h"
 #include "graphics/commandbuffers/commandbuffer.h"
 #include "graphics/devices/device.h"
@@ -59,8 +58,10 @@ namespace {
 }
 
 ZenithVK::Graphics::Swapchain::Swapchain(VkExtent2D windowExtent, Device* device, Android::Surface* surface,
-                                         CommandBuffer* buffer, VkSwapchainKHR oldSwapchain)
-        : m_vulkanDevice(device), m_vulkanAndroidSurface(surface), m_vulkanCommandBuffers(buffer) {
+                                         CommandBuffer* buffer, const RendererConfig& config,
+                                         VkSwapchainKHR oldSwapchain)
+        : m_vulkanDevice(device), m_vulkanAndroidSurface(surface), m_config(config),
+          m_vulkanCommandBuffers(buffer) {
     m_queuePresentKHR = device->GetDeviceFunction<PFN_vkQueuePresentKHR>("vkQueuePresentKHR");
     m_acquireNextImageKHR = device->GetDeviceFunction<PFN_vkAcquireNextImageKHR>("vkAcquireNextImageKHR");
     m_createSwapchainKHR = device->GetDeviceFunction<PFN_vkCreateSwapchainKHR>("vkCreateSwapchainKHR");
@@ -88,7 +89,7 @@ ZenithVK::Graphics::Swapchain::Swapchain(VkExtent2D windowExtent, Device* device
         for (VkImage image : m_swapChainImages) {
             m_swapChainImageViews.push_back(createImageView(image, m_swapchain_details.format.format, VK_IMAGE_ASPECT_COLOR_BIT));
         }
-        m_msaaAttachment = std::make_unique<Msaa>(device, this);
+        m_msaaAttachment = std::make_unique<Msaa>(device, this, m_config.requested);
         m_depthBuffer = std::make_unique<DepthBuffer>(device, m_msaaAttachment.get(), this);
         m_targetRenderpassFactory = std::make_unique<Renderpass>(device, this, m_depthBuffer.get());
         m_vulkanRenderPass = m_targetRenderpassFactory->GetRenderpass();
@@ -142,11 +143,14 @@ ZenithVK::Graphics::SwapchainDetails ZenithVK::Graphics::Swapchain::selectDetail
     });
     details.format = preferred != formats.end() ? *preferred : formats.front();
     if (details.format.format == VK_FORMAT_UNDEFINED) details.format.format = VK_FORMAT_B8G8R8A8_SRGB;
-    details.present_mode = std::ranges::contains(modes, VK_PRESENT_MODE_MAILBOX_KHR) ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR;
-    if (!std::ranges::contains(modes, details.present_mode)) throw std::runtime_error("Surface does not support MAILBOX or FIFO");
+    // The requested present mode is a preference. FIFO is required by the specification, so it is the safe
+    // fallback when the surface lacks MAILBOX, IMMEDIATE or FIFO_RELAXED.
+    const VkPresentModeKHR requestedMode = RendererConfig::toVulkan(m_config.requested.presentMode);
+    details.present_mode = std::ranges::contains(modes, requestedMode) ? requestedMode : VK_PRESENT_MODE_FIFO_KHR;
+    if (!std::ranges::contains(modes, details.present_mode)) throw std::runtime_error("Surface does not support FIFO");
     // The derived request keeps the swapchain inside the surface's own limits. MAILBOX can replace
     // a queued presentation, so the requested depth is the lever that keeps the render loop from
-    // stalling on the presentation engine; FIFO keeps the previous minimum-plus-one strategy. A
+    // stalling on the presentation engine; the other modes keep the previous minimum-plus-one strategy. A
     // device that reports a different range simply receives a different, legal count.
     const u32 maxImageCount = caps.maxImageCount ? caps.maxImageCount : std::numeric_limits<u32>::max();
     details.requestedImageCount = caps.minImageCount;
@@ -156,13 +160,9 @@ ZenithVK::Graphics::SwapchainDetails ZenithVK::Graphics::Swapchain::selectDetail
         ++details.requestedImageCount;
     }
     details.requestedImageCount = std::min(details.requestedImageCount, maxImageCount);
-    // A benchmark build may pin the requested count so queue depth becomes an experimental variable
-    // under the same workload. Shipping builds keep the count derived from the surface capabilities.
-    if constexpr (Benchmark::ENABLED) {
-        constexpr u32 overrideCount = ZENITHVK_SWAPCHAIN_IMAGES;
-        if (overrideCount > 0) {
-            details.requestedImageCount = std::clamp(overrideCount, caps.minImageCount, maxImageCount);
-        }
+    // A positive request overrides the derived policy; the surface limits still win.
+    if (m_config.requested.swapchainImages > 0) {
+        details.requestedImageCount = std::clamp(m_config.requested.swapchainImages, caps.minImageCount, maxImageCount);
     }
     if (!caps.supportedCompositeAlpha) throw std::runtime_error("Surface has no composite alpha mode");
     details.compositeAlpha = static_cast<VkCompositeAlphaFlagBitsKHR>(1u << std::countr_zero(caps.supportedCompositeAlpha));
@@ -216,10 +216,11 @@ void ZenithVK::Graphics::Swapchain::createSwapchain(VkExtent2D windowExtent, VkS
     details.imageCount = static_cast<u32>(m_swapChainImages.size());
     __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
                         "WSI window=%ux%u display=%ux%u image=%ux%u preTransform=%#x images=%u requested=%u "
-                        "format=%d presentMode=%d",
+                        "format=%d presentMode=%d requestedPresent=%d",
                         windowExtent.width, windowExtent.height, details.displayExtent.width, details.displayExtent.height,
                         details.extent.width, details.extent.height, details.preTransform, details.imageCount,
-                        details.requestedImageCount, details.format.format, details.present_mode);
+                        details.requestedImageCount, details.format.format, details.present_mode,
+                        static_cast<int>(m_config.requested.presentMode));
 }
 
 VkImageView ZenithVK::Graphics::Swapchain::createImageView(VkImage image, VkFormat format, VkImageAspectFlags aspect) {

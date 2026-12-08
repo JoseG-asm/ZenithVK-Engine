@@ -8,6 +8,7 @@
 #include "graphics/pipelines/shader.h"
 #include "graphics/renderpass/swapchain.h"
 #include "graphics/renderpass/renderpass.h"
+#include "graphics/antialiasing/msaa.h"
 #include "graphics/pipelines/pipeline.h"
 #include "graphics/buffers/buffer.h"
 #include "graphics/commandbuffers/commandbuffer.h"
@@ -53,8 +54,11 @@ namespace {
 
 ZenithVK::Graphics::Util::Log logger(ANDROID_LOG_ERROR, "ZenithVK Renderer");
 
-ZenithVK::Graphics::Renderer::Renderer(ANativeWindow* window, const std::string& assetDirectory)
-        : m_window(window), m_assetDirectory(assetDirectory), m_running(false) {}
+ZenithVK::Graphics::Renderer::Renderer(ANativeWindow* window, const std::string& assetDirectory,
+                                       const RendererConfig& config)
+        : m_window(window), m_assetDirectory(assetDirectory), m_config(config), m_running(false) {
+    m_config.validate();
+}
 
 VkExtent2D ZenithVK::Graphics::Renderer::windowExtent() const {
     const int width = ANativeWindow_getWidth(m_window);
@@ -84,20 +88,45 @@ bool ZenithVK::Graphics::Renderer::createSwapchainResources() {
 
     auto commandBuffers = std::make_unique<Graphics::CommandBuffer>(m_vulkanDeviceInstance.get());
     auto swapchain = std::make_unique<Graphics::Swapchain>(extent, m_vulkanDeviceInstance.get(),
-            m_vulkanSurfaceInstance.get(), commandBuffers.get(), oldSwapchain);
+            m_vulkanSurfaceInstance.get(), commandBuffers.get(), m_config, oldSwapchain);
     // Once vkCreateSwapchainKHR succeeds, the old chain is retired and cannot be used again.
     if (!m_running.load()) return false;
     commandBuffers->createCommandBuffers(swapchain.get());
 
     auto descriptors = std::make_unique<DescriptorSet>(m_vulkanDeviceInstance.get(), swapchain.get());
     auto pipeline = std::make_unique<Graphics::Pipeline>(m_vulkanDeviceInstance.get(), swapchain.get(),
-            descriptors.get(), m_assetDirectory + "/triangle.frag.spv", m_assetDirectory + "/triangle.vert.spv");
+            descriptors.get(), m_config, m_assetDirectory + "/triangle.frag.spv", m_assetDirectory + "/triangle.vert.spv");
     auto scene = std::make_unique<Scene>(pipeline.get(), descriptors.get(), swapchain.get(),
-            m_vulkanDeviceInstance.get(), commandBuffers.get(), m_assetDirectory);
+            m_vulkanDeviceInstance.get(), commandBuffers.get(), m_assetDirectory, m_config);
     auto object = std::make_unique<Renderable>(pipeline.get(), descriptors.get(), swapchain.get(),
-            m_vulkanDeviceInstance.get(), commandBuffers.get(), m_assetDirectory + "/statue.jpg");
+            m_vulkanDeviceInstance.get(), commandBuffers.get(), m_assetDirectory + "/statue.jpg", m_config);
     scene->addObject({"cube", std::move(object)});
     if (!m_running.load()) return false;
+
+    const auto& details = swapchain->GetSwapchainDetails();
+    const auto& features = m_vulkanDeviceInstance->GetEnabledFeatures();
+    const float anisotropyLimit = m_vulkanDeviceInstance->GetProperties().limits.maxSamplerAnisotropy;
+    m_negotiated.presentMode = details.present_mode;
+    m_negotiated.swapchainImages = details.imageCount;
+    m_negotiated.samples = swapchain->GetAntialiasingMethod<Msaa>()->GetSamplesCount();
+    m_negotiated.sampleShading = pipeline->IsSampleShadingEnabled();
+    m_negotiated.anisotropicFiltering = RendererConfig::negotiateAnisotropy(
+            m_config.requested, features.samplerAnisotropy, anisotropyLimit);
+    m_negotiated.maxAnisotropy = m_negotiated.anisotropicFiltering
+            ? RendererConfig::negotiateMaxAnisotropy(m_config.requested, anisotropyLimit) : 1.0f;
+    m_negotiated.framesInFlight = scene->GetFramesInFlight();
+    __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
+                        "Renderer config requested: images=%u present=%d maxSamples=%u sampleShading=%u "
+                        "anisotropy=%u maxAnisotropy=%.1f framesInFlight=%u | negotiated: images=%u present=%d "
+                        "samples=%u sampleShading=%u anisotropy=%u maxAnisotropy=%.1f framesInFlight=%u",
+                        m_config.requested.swapchainImages, static_cast<int>(m_config.requested.presentMode),
+                        m_config.requested.maxSamples, m_config.requested.sampleShading ? 1u : 0u,
+                        m_config.requested.anisotropicFiltering ? 1u : 0u, m_config.requested.maxAnisotropy,
+                        m_config.requested.maxFramesInFlight,
+                        m_negotiated.swapchainImages, static_cast<int>(m_negotiated.presentMode),
+                        static_cast<u32>(m_negotiated.samples), m_negotiated.sampleShading ? 1u : 0u,
+                        m_negotiated.anisotropicFiltering ? 1u : 0u, m_negotiated.maxAnisotropy,
+                        m_negotiated.framesInFlight);
 
     // Commit in dependency order; each assignment releases the previous generation.
     m_scene = std::move(scene);

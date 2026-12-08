@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/engine.h"
+#include "graphics/renderer_config.h"
 
 #include <atomic>
 
@@ -24,7 +25,8 @@ namespace ZenithVK::Graphics {
 namespace ZenithVK::Graphics {
     class Renderer {
     public:
-        Renderer(ANativeWindow* window, const std::string& assetDirectory);
+        Renderer(ANativeWindow* window, const std::string& assetDirectory,
+                 const RendererConfig& config = RendererConfig{});
         ~Renderer();
 
         void renderer();
@@ -39,6 +41,10 @@ namespace ZenithVK::Graphics {
         void releaseResources() noexcept;
         ANativeWindow* m_window;
         std::string m_assetDirectory;
+        // Renderer preferences received at construction and forwarded to every negotiating subsystem.
+        RendererConfig m_config;
+        // Values the device granted for the current swapchain generation, refreshed on every recreation.
+        RendererConfig::Negotiated m_negotiated;
         /* vulkan renderer components */
         std::unique_ptr<Instance> m_vulkanInstance;
         std::unique_ptr<Android::Surface> m_vulkanSurfaceInstance;

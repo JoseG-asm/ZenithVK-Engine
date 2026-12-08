@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/engine.h"
+#include "graphics/renderer_config.h"
 
 // forward declarations
 namespace ZenithVK::Graphics {
@@ -29,8 +30,12 @@ namespace ZenithVK::Graphics {
 
     class Pipeline {
     public:
-        Pipeline(Device* device, Swapchain* swapchain, DescriptorSet* descriptorSet, const std::string& fragShaderPath, const std::string& vertShaderPath);
+        Pipeline(Device* device, Swapchain* swapchain, DescriptorSet* descriptorSet, const RendererConfig& config,
+                 const std::string& fragShaderPath, const std::string& vertShaderPath);
         ~Pipeline();
+
+        /// Sample shading effectively enabled on the graphics pipeline after capability negotiation.
+        [[nodiscard]] bool IsSampleShadingEnabled() const noexcept { return m_sampleShadingEnabled; }
 
         VkPipelineLayout& GetPipelineLayout() {
             return m_vulkanPipelineLayout;
@@ -42,6 +47,10 @@ namespace ZenithVK::Graphics {
         void createGraphicsPipeline(VkShaderModule fragmentShaderModule, VkShaderModule vertexShaderModule);
         Device* m_vulkanDevice;
         Swapchain* m_targetSwapchain;
+
+        // requested renderer preferences for the sample-shading negotiation
+        RendererConfig::Requested m_config;
+        bool m_sampleShadingEnabled = false;
 
         VkPipeline m_vulkanPipeline = VK_NULL_HANDLE;
         VkPipelineLayout m_vulkanPipelineLayout = VK_NULL_HANDLE;
