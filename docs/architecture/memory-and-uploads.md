@@ -36,7 +36,7 @@ Source: [buffer.cpp, binding, mapping, and rollback](../../app/src/main/cpp/src/
 }
 ```
 
-[`Swapchain::createImage`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L227-L274) repeats the same type-selection scheme for images. It creates a 2D image with the supplied extent, format, samples and usage, sets depth/levels/array layers to one, uses exclusive sharing and `UNDEFINED` initial layout, queries memory requirements, allocates, and binds at offset zero. The name of the helper does not imply that `Swapchain` owns every image it creates; it returns image and memory handles by reference to the texture or render target owner.
+[`Swapchain::createImage`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L234-L281) repeats the same type-selection scheme for images. It creates a 2D image with the supplied extent, format, samples and usage, sets depth/levels/array layers to one, uses exclusive sharing and `UNDEFINED` initial layout, queries memory requirements, allocates, and binds at offset zero. The name of the helper does not imply that `Swapchain` owns every image it creates; it returns image and memory handles by reference to the texture or render target owner.
 
 ```mermaid
 flowchart TD
@@ -130,7 +130,7 @@ m_textureImageView = m_vulkanSwapChain->createImageView(m_textureImage, VK_FORMA
 rebind(m_vulkanSwapChain, m_textureSetFactory);
 ```
 
-[`Swapchain::uploadTexture`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L295-L321) records both barriers and the copy into a **single** one-shot command and waits once:
+[`Swapchain::uploadTexture`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L302-L328) records both barriers and the copy into a **single** one-shot command and waits once:
 
 | Operation | How it is recorded | Why it exists |
 | --- | --- | --- |

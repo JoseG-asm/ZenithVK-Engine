@@ -19,7 +19,7 @@ BENCHMARK gpu n=597 p50=1.980 p95=2.210 p99=2.400 max=2.900 mean=1.995 ms
 | --- | --- |
 | `state` | Everything that changes the workload or the cost model. Two runs are comparable only when this line matches, except for `gpuTiming`, which must be identical in both runs but may be either value. |
 | `interval` | Time between consecutive entries of [`Scene::drawScene`](../app/src/main/cpp/src/zenith/core/components/scene.cpp#L334-L432), including iterations that end early. This is the **submission cadence**, not the displayed frame rate. `skipped` counts frames that returned before `vkQueuePresentKHR`. |
-| `phases` | Mean host time per phase. `fence`, `acquire`, `image`, `present`, `prepare`, `submit`, and `presentCall` partition the marked section of one frame; `presentCall` is the `vkQueuePresentKHR` call itself and its `p99` exposes the tail where the presentation queue has no free slot. `other` is the residual no phase covered: the loop tail, metric publication, and scheduler time. `wsiCheck` is the mean cost of the surface-capability poll and `wsiCount` is how many polls the window contained. A poll only queries the driver when the window extent differs from the swapchain display extent. |
+| `phases` | Mean host time per phase. `fence`, `acquire`, `image`, `present`, `prepare`, `submit`, `presentCall`, and `other` partition one full frame cycle; `presentCall` is the `vkQueuePresentKHR` call itself and its `p99` exposes the tail where the presentation queue has no free slot. `other` is measured directly as the time between the last present returning and the next frame entry, so `interval = Σ phases + other` holds exactly for every accounted frame instead of leaving an unassigned remainder. `wsiCheck` is the mean cost of the surface-capability poll and `wsiCount` is how many polls the window contained. A poll only queries the driver when the window extent differs from the swapchain display extent. |
 | `gpu` | Distribution of render-pass spans reported by the GPU timing instrument. `n` is lower than the window when a sample was not yet available; a missing sample never blocks the host. |
 
 ### Phases and Their Marks
@@ -35,13 +35,13 @@ Each phase is one `steady_clock` pair taken at a boundary already present in the
 | `prepare` | present slot ready | update callback, uniform writes, and `begin`/`end` of the primary buffer finished |
 | `submit` | recording finished | `vkQueueSubmit` returned |
 | `presentCall` | `vkQueueSubmit` returned | `vkQueuePresentKHR` returned |
-| `other` | the phases above | the next frame entry; it is the residual the phases did not cover (loop tail, metric publication, scheduler time) |
+| `other` | the last present returned | the next frame entry; measured directly, it covers the loop tail (metric publication, scheduler) and is not a remainder computed by subtraction |
 
 The `fence` bucket includes the non-blocking `vkGetQueryPoolResults` read, so leave `zenithvkGpuTiming` at the same value in both compared runs.
 
 ### Window and Warmup
 
-The first 300 completed submissions are discarded because pipeline creation, shader-cache population, and clock ramp-up distort the first seconds. Each report then covers 600 completed submissions and resets its own distributions ([`WARMUP_FRAMES`, `SAMPLE_WINDOW`](../app/src/main/cpp/src/zenith/graphics/benchmark.cpp#L18-L20)). At roughly 2 ms per submission a report appears about every 1.2 s; the number is a sample count, not a duration.
+The first 300 completed submissions are discarded because pipeline creation, shader-cache population, and clock ramp-up distort the first seconds. Each report then covers 600 completed submission cycles and resets its own distributions ([`WARMUP_FRAMES`, `SAMPLE_WINDOW`](../app/src/main/cpp/src/zenith/graphics/benchmark.cpp#L18-L20)). A cycle is accounted at the next frame entry, because only then does the tail after the present call exist; a window therefore contains 600 frames that were both presented and followed by another frame. At roughly 2 ms per submission a report appears about every 1.2 s; the number is a sample count, not a duration.
 
 Benchmark builds also stop the demo rotation so the workload is identical between revisions. This is a deliberate deviation from normal demo behavior; it is not active in any other build.
 
@@ -63,7 +63,7 @@ A window is only usable when `n=600`, `skipped=0`, and `gpu n` is close to 600. 
 | `fence`, `acquire`, `image`, or `present` mean is a large share of `interval` | The host is blocked on queue or presentation serialization, not on CPU preparation. `present` dominant means the presentation engine or compositor is pacing the loop. |
 | `prepare` or `submit` mean grew | Host-side work regressed: traversal, uniform writes, or recording. Check whether recordings are still cached. |
 | `presentCall` mean or `p99` is a large share of `interval` | The present call itself is blocking, so the presentation queue had no free slot; compare against the image count and `acquire` before blaming CPU work. A high `p99` with a low mean is a queue that fills only during bursts. |
-| `other` mean is a large share of `interval` | Time is lost outside the marked phases: loop tail, capability poll (`wsiCheck`), metric publication, or scheduler preemption. Compare against `wsiMax`/`wsiCount` before suspecting rendering. |
+| `other` mean is a large share of `interval` | Time is spent between the present returning and the next frame entry: loop tail, metric publication, or scheduler preemption. It is measured, not inferred, so a large value points outside the frame body. Compare against `wsiMax`/`wsiCount` before suspecting rendering. |
 | `interval p99` and `max` far above `p50`, `wsiMax` comparable to the spike | The periodic surface-capability poll explains the oscillation; its frequency is `wsiCount` per 600 frames. |
 | `skipped` above zero | Timeouts or aborts occurred; the window mixes aborted frames and is not a performance sample. |
 | `gpu n` well below 600 with no skip line | Samples were not ready at readback; timing is still non-blocking but the distribution is thinner. |
@@ -76,9 +76,11 @@ Because `interval` measures submission cadence, a value of 400–600 per second 
 
 ### Controlling swapchain queue depth
 
-`zenithvkSwapchainImages` replaces the derived request (minimum plus one) with an explicit image count for a benchmark build; `0` keeps the derived value. The request is clamped to `minImageCount`/`maxImageCount`, so the driver may still return a different count than requested. Both are printed: the creation line carries `images=` (returned by the driver) and `requested=` (passed to `vkCreateSwapchainKHR`), and `BENCHMARK state` carries `images=`.
+`zenithvkSwapchainImages` replaces the derived request with an explicit image count for a benchmark build; `0` keeps the derived value. The derived request is `minImageCount + 1` for `FIFO` and `max(minImageCount, 6)` for `MAILBOX`, clamped to `maxImageCount` in both cases; the deeper `MAILBOX` queue exists because the presentation engine may replace a pending image instead of scanning it out, so extra images keep `acquire` from stalling on a queue the compositor has not drained. The request is clamped to `minImageCount`/`maxImageCount`, so the driver may still return a different count than requested. Both are printed: the creation line carries `images=` (returned by the driver) and `requested=` (passed to `vkCreateSwapchainKHR`), and `BENCHMARK state` carries `images=`.
 
 This knob changes queue depth, not rendering: the render pass, its attachments, and the resolve path are untouched, so the GPU span is expected to stay the same. Its evidence value is in `acquire` and `presentCall`. Compare runs that differ only in this property; the state lines will differ in `images`, which is the controlled variable.
+
+Queue depth is not free. Each additional image reserves a full-size color target plus its views and framebuffer, roughly 9.3 MB per image at 2400×970 in `B8G8R8A8_SRGB`, so moving from four to six images costs about 18.6 MB of graphics memory on a device where that budget competes with textures. A deeper queue also adds presentation latency: a submitted frame may wait behind more queued frames before it is scanned out, which is invisible in `interval` but visible to the user. Treat a deeper queue as a measured trade-off, not a default improvement, and keep `0` for shipped builds.
 
 ## Limitations
 

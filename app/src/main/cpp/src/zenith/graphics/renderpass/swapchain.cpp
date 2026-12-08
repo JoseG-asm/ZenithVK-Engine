@@ -141,17 +141,24 @@ ZenithVK::Graphics::SwapchainDetails ZenithVK::Graphics::Swapchain::selectDetail
     if (details.format.format == VK_FORMAT_UNDEFINED) details.format.format = VK_FORMAT_B8G8R8A8_SRGB;
     details.present_mode = std::ranges::contains(modes, VK_PRESENT_MODE_MAILBOX_KHR) ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR;
     if (!std::ranges::contains(modes, details.present_mode)) throw std::runtime_error("Surface does not support MAILBOX or FIFO");
+    // The derived request keeps the swapchain inside the surface's own limits. MAILBOX can replace
+    // a queued presentation, so the requested depth is the lever that keeps the render loop from
+    // stalling on the presentation engine; FIFO keeps the previous minimum-plus-one strategy. A
+    // device that reports a different range simply receives a different, legal count.
+    const u32 maxImageCount = caps.maxImageCount ? caps.maxImageCount : std::numeric_limits<u32>::max();
     details.requestedImageCount = caps.minImageCount;
-    if (caps.minImageCount < (caps.maxImageCount ? caps.maxImageCount : std::numeric_limits<u32>::max())) {
+    if (details.present_mode == VK_PRESENT_MODE_MAILBOX_KHR) {
+        details.requestedImageCount = std::max(details.requestedImageCount, 6u);
+    } else if (caps.minImageCount < maxImageCount) {
         ++details.requestedImageCount;
     }
+    details.requestedImageCount = std::min(details.requestedImageCount, maxImageCount);
     // A benchmark build may pin the requested count so queue depth becomes an experimental variable
     // under the same workload. Shipping builds keep the count derived from the surface capabilities.
     if constexpr (Benchmark::ENABLED) {
         constexpr u32 overrideCount = ZENITHVK_SWAPCHAIN_IMAGES;
         if (overrideCount > 0) {
-            const u32 maxCount = caps.maxImageCount ? caps.maxImageCount : std::numeric_limits<u32>::max();
-            details.requestedImageCount = std::clamp(overrideCount, caps.minImageCount, maxCount);
+            details.requestedImageCount = std::clamp(overrideCount, caps.minImageCount, maxImageCount);
         }
     }
     if (!caps.supportedCompositeAlpha) throw std::runtime_error("Surface has no composite alpha mode");

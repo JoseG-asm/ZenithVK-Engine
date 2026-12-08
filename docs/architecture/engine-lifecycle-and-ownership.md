@@ -32,7 +32,7 @@ void ZenithVK::Core::Application::onCleanup() {
 
 ### Initialization
 
-[`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L56-L57) only stores the borrowed window, the asset directory, and a stopped state. [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L159-L175) sets the running flag and launches a `std::thread` that performs initialization, the frame loop, and teardown in sequence. [`Renderer::initialize`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L66-L78) constructs the instance, surface, physical device, and logical device, then calls `createSwapchainResources()`. Follow the dependency order:
+[`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L56-L57) only stores the borrowed window, the asset directory, and a stopped state. [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L160-L176) sets the running flag and launches a `std::thread` that performs initialization, the frame loop, and teardown in sequence. [`Renderer::initialize`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L66-L78) constructs the instance, surface, physical device, and logical device, then calls `createSwapchainResources()`. Follow the dependency order:
 
 | Step | What the code does | Why it is needed at that point |
 | --- | --- | --- |
@@ -127,7 +127,7 @@ For example, with graphics family `0` and present family `1`, graphics commands 
 | `zenithvkMaxSamples` (`64`) | `ZENITHVK_MAX_SAMPLES=N` | Caps the coverage sample count. Accepted values are 1, 2, 4, 8, 16, 32, and 64. Setting 1 selects the direct 1× path. The `debug` variant honors it; `release` pins 64. Reducing it changes image quality and must not be used to mask a performance regression. |
 | `zenithvkSampleShading` (`true`) | `ZENITHVK_SAMPLE_SHADING=ON/OFF` | Uses full sample shading when the device supports it. The `debug` variant honors it; `release` pins ON. Disabling it changes fragment work and image quality. |
 | `zenithvkBenchmark` (`false`) | `ZENITHVK_BENCHMARK=ON/OFF` | Logs one `BENCHMARK` report per window of 600 completed submissions after a 300-frame warmup: submission interval percentiles, one duration per frame phase, the GPU span distribution, and the WSI capability poll cost, preceded by a `BENCHMARK state` line with the measured environment. It also freezes the demo animation so revisions run the same workload. Off compiles the logger's translation unit to nothing and every call site to an inline no-op; on adds eight `steady_clock` reads per frame. See [benchmark builds and measurement](../BENCHMARKING.md). |
-| `zenithvkSwapchainImages` (`0`) | `ZENITHVK_SWAPCHAIN_IMAGES=N` | Benchmark-only override of the requested swapchain image count; `0` keeps the derived minimum plus one. The request is clamped to the surface limits, and the creation log prints both the requested and the returned count. It changes queue depth, not rendering, and is ignored when `ZENITHVK_BENCHMARK` is off. |
+| `zenithvkSwapchainImages` (`0`) | `ZENITHVK_SWAPCHAIN_IMAGES=N` | Benchmark-only override of the requested swapchain image count; `0` keeps the derived request, which is `minImageCount + 1` for `FIFO` and `max(minImageCount, 6)` for `MAILBOX`. The request is clamped to the surface limits, and the creation log prints both the requested and the returned count. It changes queue depth, not rendering, costs about 9.3 MB per image at 2400×970, and is ignored when `ZENITHVK_BENCHMARK` is off. |
 
 The repository's tracked `gradle.properties` currently sets `zenithvkGpuTiming=true` and `zenithvkBenchmark=true`, so builds from this branch include the timing instrumentation in both variants and the benchmark logger until those lines are removed or set to `false`. Each distinct combination produces a separate CMake build directory under `app/.cxx`; changing a property triggers a native reconfigure. The configure log prints `ZenithVK native options: validation=... gpuTiming=... maxSamples=... sampleShading=... benchmark=... swapchainImages=...`. The renderer then prints `GPU timing enabled`, `GPU timing disabled at build time`, or `GPU timing unavailable` with the reason (`timestampValidBits=0`, a non-positive `timestampPeriod`, or query-pool creation failure) during initialization. Check those lines before interpreting a capture. The validation path is described below; the other options exist so a device comparison can hold the scene constant while varying one rendering property.
 
@@ -237,9 +237,9 @@ flowchart LR
 
 ### Teardown
 
-The normal surface callback resets `Engine`; its destructor calls `Application::onCleanup`, which resets `m_renderer`. [`Renderer::~Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L306-L310) stores the stop flag and joins the render thread. The thread itself calls `releaseResources` before setting the running flag to false. Frame fence and acquire calls request finite timeouts, but the flag does not cancel an in-progress Vulkan call. JNI releases its window only after the renderer has been destroyed.
+The normal surface callback resets `Engine`; its destructor calls `Application::onCleanup`, which resets `m_renderer`. [`Renderer::~Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L321-L325) stores the stop flag and joins the render thread. The thread itself calls `releaseResources` before setting the running flag to false. Frame fence and acquire calls request finite timeouts, but the flag does not cancel an in-progress Vulkan call. JNI releases its window only after the renderer has been destroyed.
 
-Source: [renderer.cpp, `releaseResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L267-L304).
+Source: [renderer.cpp, `releaseResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L282-L319).
 
 ```cpp
 bool completionConfirmed = true;

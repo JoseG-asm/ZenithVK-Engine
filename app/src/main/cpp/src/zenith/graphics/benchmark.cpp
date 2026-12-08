@@ -64,7 +64,12 @@ namespace ZenithVK::Graphics::Benchmark {
         bool g_inFrame = false;
         bool g_havePreviousBegin = false;
         Clock::time_point g_previousBegin{};
-        double g_interval = 0.0;
+        bool g_havePreviousPresented = false;
+        Clock::time_point g_previousPresented{};
+        // A frame is accounted at the next frame entry, where the tail between its last present and
+        // the new entry is known; that keeps interval = sum(phases) + other exact for one cycle.
+        std::array<double, 7> g_pendingPhases{};
+        bool g_pendingValid = false;
         u32 g_warmup = WARMUP_FRAMES;
         u32 g_windowFrames = 0;
         u32 g_skipped = 0;
@@ -164,8 +169,20 @@ namespace ZenithVK::Graphics::Benchmark {
         const auto index = static_cast<size_t>(phase);
         const auto now = Clock::now();
         if (phase == Phase::FrameBegin) {
-            // The interval is measured between frame entries, so skipped iterations are included.
-            g_interval = g_havePreviousBegin ? milliseconds(now - g_previousBegin) : 0.0;
+            // The cycle closes here: its interval, its phases, and the tail up to this entry are all
+            // known now, so the three quantities describe the same frame.
+            const double interval = g_havePreviousBegin ? milliseconds(now - g_previousBegin) : 0.0;
+            if (g_pendingValid && g_havePreviousPresented) {
+                std::array<Distribution*, 7> phaseSamples{&g_fenceSamples, &g_acquireSamples, &g_imageSamples,
+                                                          &g_presentSamples, &g_prepareSamples, &g_submitSamples,
+                                                          &g_presentCallSamples};
+                g_intervalSamples.add(interval);
+                for (size_t i = 0; i < phaseSamples.size(); ++i) phaseSamples[i]->add(g_pendingPhases[i]);
+                g_otherSamples.add(milliseconds(now - g_previousPresented));
+                ++g_windowFrames;
+                if (g_windowFrames >= SAMPLE_WINDOW) report();
+            }
+            g_pendingValid = false;
             g_previousBegin = now;
             g_havePreviousBegin = true;
             g_marked.fill(false);
@@ -174,6 +191,10 @@ namespace ZenithVK::Graphics::Benchmark {
         if (!g_inFrame) return;
         g_stamps[index] = now;
         g_marked[index] = true;
+        if (phase == Phase::Presented) {
+            g_previousPresented = now;
+            g_havePreviousPresented = true;
+        }
     }
 
     void EndFrame() noexcept {
@@ -182,35 +203,24 @@ namespace ZenithVK::Graphics::Benchmark {
         // Frames that return before presenting (timeouts, aborts) did not submit work.
         if (!g_marked[static_cast<size_t>(Phase::Presented)]) {
             ++g_skipped;
+            // Without a present there is no tail boundary for the next cycle.
+            g_havePreviousPresented = false;
             return;
         }
         if (g_warmup > 0) {
             --g_warmup;
             return;
         }
-        g_intervalSamples.add(g_interval);
-        const double fence = elapsed(Phase::FrameBegin, Phase::SlotFence);
-        const double acquire = elapsed(Phase::SlotFence, Phase::ImageAcquired);
-        const double image = elapsed(Phase::ImageAcquired, Phase::ImageRetired);
-        const double present = elapsed(Phase::ImageRetired, Phase::PresentSlot);
-        const double prepare = elapsed(Phase::PresentSlot, Phase::Prepared);
-        const double submit = elapsed(Phase::Prepared, Phase::Submitted);
+        g_pendingPhases[0] = elapsed(Phase::FrameBegin, Phase::SlotFence);
+        g_pendingPhases[1] = elapsed(Phase::SlotFence, Phase::ImageAcquired);
+        g_pendingPhases[2] = elapsed(Phase::ImageAcquired, Phase::ImageRetired);
+        g_pendingPhases[3] = elapsed(Phase::ImageRetired, Phase::PresentSlot);
+        g_pendingPhases[4] = elapsed(Phase::PresentSlot, Phase::Prepared);
+        g_pendingPhases[5] = elapsed(Phase::Prepared, Phase::Submitted);
         // vkQueuePresentKHR is measured on its own: the call can block in the driver once the
         // presentation queue has no free slot.
-        const double presentCall = elapsed(Phase::Submitted, Phase::Presented);
-        g_fenceSamples.add(fence);
-        g_acquireSamples.add(acquire);
-        g_imageSamples.add(image);
-        g_presentSamples.add(present);
-        g_prepareSamples.add(prepare);
-        g_submitSamples.add(submit);
-        g_presentCallSamples.add(presentCall);
-        // The remainder is only what no phase covered: the loop tail (capability poll and metric
-        // publication) plus the time the scheduler took away from this thread.
-        const double other = g_interval - (fence + acquire + image + present + prepare + submit + presentCall);
-        g_otherSamples.add(other > 0.0 ? other : 0.0);
-        ++g_windowFrames;
-        if (g_windowFrames >= SAMPLE_WINDOW) report();
+        g_pendingPhases[6] = elapsed(Phase::Submitted, Phase::Presented);
+        g_pendingValid = true;
     }
 
     void AddGpuSpan(double milliseconds) noexcept {

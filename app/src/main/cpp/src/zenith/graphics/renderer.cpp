@@ -183,6 +183,7 @@ void ZenithVK::Graphics::Renderer::runFrames() {
     u32 framesUntilSurfaceCheck = SURFACE_CHECK_INTERVAL;
     u32 suboptimalRecreations = 0;
     bool warnedSuboptimalWithoutFences = false;
+    bool checkedAfterFirstPresent = false;
     const std::function<void(Scene&)> updateScene = [&lastUpdate](Scene& scene) {
         // A benchmark run keeps the workload identical across revisions and runs.
         if constexpr (Benchmark::ENABLED) return;
@@ -213,6 +214,20 @@ void ZenithVK::Graphics::Renderer::runFrames() {
         if (frameResult != VK_SUCCESS && frameResult != VK_SUBOPTIMAL_KHR) {
             __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Render loop stopped after a frame failure");
             break;
+        }
+
+        // Android may only publish the surface's final image-count range after the first present, so
+        // one full capability comparison runs once instead of relying on the extent-gated poll.
+        if (!checkedAfterFirstPresent && frameResult == VK_SUCCESS) {
+            checkedAfterFirstPresent = true;
+            if (swapchainNeedsRecreation()) {
+                __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
+                                    "Surface capabilities settled after the first present; recreating");
+                if (!recreateSwapchain()) break;
+                framesUntilSurfaceCheck = SURFACE_CHECK_INTERVAL;
+                suboptimalRecreations = 0;
+                continue;
+            }
         }
 
         bool recreated = false;
