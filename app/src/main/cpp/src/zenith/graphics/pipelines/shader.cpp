@@ -10,6 +10,8 @@
 #include "graphics/driver.h"
 #include "core/components/camera.h"
 
+#include <cstring>
+
 ZenithVK::Graphics::Shader::Shader(const std::string &shaderPath, Device* device) : m_vulkanDevice(device) {
     m_createShaderModule = device->GetDeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule");
     m_destroyShaderModule = device->GetDeviceFunction<PFN_vkDestroyShaderModule>("vkDestroyShaderModule");
@@ -117,18 +119,30 @@ void ZenithVK::Graphics::UniformBuffer::allocateCameraBuffer() {
                                                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT), true);
     }
+    m_lastCameraPositions.assign(imageCount, glm::vec3(0.0f));
+    m_cameraCacheValid.assign(imageCount, false);
+    m_lastCameraAspects.assign(imageCount, 0.0f);
+    m_lastClipTransforms.assign(imageCount, glm::mat4(1.0f));
 }
 
 void ZenithVK::Graphics::UniformBuffer::updateCameraBuffer(u32 currentImage, glm::vec3 cameraPos) {
     Camera::UniformBufferObject ubo{};
     const auto& target = m_vulkanSwapChain->GetSwapchainDetails();
 
-    ubo.view = glm::lookAt(cameraPos, glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
-
     // The projection is expressed in display orientation. The swapchain image is identity-oriented
     // (swapped on 90/270) and clipTransform rotates clip space into it, so use the display aspect.
     const float aspect = static_cast<float>(target.displayExtent.width) /
                          static_cast<float>(target.displayExtent.height);
+    const bool clipTransformChanged =
+            currentImage < m_lastClipTransforms.size() &&
+            std::memcmp(&m_lastClipTransforms[currentImage], &target.clipTransform, sizeof(glm::mat4)) != 0;
+    if (currentImage < m_cameraCacheValid.size() && m_cameraCacheValid[currentImage] &&
+        m_lastCameraPositions[currentImage] == cameraPos &&
+        m_lastCameraAspects[currentImage] == aspect && !clipTransformChanged) {
+        return;
+    }
+
+    ubo.view = glm::lookAt(cameraPos, glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
 
     ubo.proj = glm::perspective(
             glm::radians(45.0f), // fov
@@ -141,6 +155,11 @@ void ZenithVK::Graphics::UniformBuffer::updateCameraBuffer(u32 currentImage, glm
     ubo.proj = target.clipTransform * ubo.proj;
 
     memcpy(uniformCameraBuffers[currentImage]->GetMappedPtr(), &ubo, sizeof(ubo));
+
+    m_lastCameraPositions[currentImage] = cameraPos;
+    m_cameraCacheValid[currentImage] = true;
+    m_lastCameraAspects[currentImage] = aspect;
+    m_lastClipTransforms[currentImage] = target.clipTransform;
 }
 
 void ZenithVK::Graphics::UniformBuffer::allocateTransformBuffer() {
@@ -156,10 +175,18 @@ void ZenithVK::Graphics::UniformBuffer::allocateTransformBuffer() {
                                                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT), true);
     }
+    m_lastTransforms.assign(imageCount, glm::mat4(0.0f));
+    m_transformCacheValid.assign(imageCount, false);
 }
 
 void ZenithVK::Graphics::UniformBuffer::updateTransformBuffer(u32 currentImage, const glm::mat4& model) {
+    if (currentImage < m_transformCacheValid.size() && m_transformCacheValid[currentImage] &&
+        std::memcmp(&m_lastTransforms[currentImage], &model, sizeof(glm::mat4)) == 0) {
+        return;
+    }
     const ObjectTransform data{model};
     memcpy(uniformTransformBuffers[currentImage]->GetMappedPtr(), &data, sizeof(data));
+    m_lastTransforms[currentImage] = model;
+    m_transformCacheValid[currentImage] = true;
 }
 

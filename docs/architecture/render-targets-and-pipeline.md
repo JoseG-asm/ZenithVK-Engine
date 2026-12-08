@@ -68,19 +68,21 @@ for (const VkFormat format : DEPTH_FORMATS) {
 
 [`DepthBuffer`](../../app/src/main/cpp/src/zenith/graphics/buffers/depthbuffer.cpp#L7-L14) creates a depth view with the selected format and the same sample count. The render pass declares `UNDEFINED` as the initial layout, so the one-shot transition that earlier revisions performed is gone: the subpass handles the layout transition for the depth attachment. These are separate attachments; MSAA determines how many samples they hold per pixel, while depth determines which covered samples may contribute.
 
-[`Renderpass::createRenderPass`](../../app/src/main/cpp/src/zenith/graphics/renderpass/renderpass.cpp#L21-L94) declares a single graphics subpass. Above 1× it uses three attachments:
+[`Renderpass::createRenderPass`](../../app/src/main/cpp/src/zenith/graphics/renderpass/renderpass.cpp#L21-L99) declares a single graphics subpass. Above 1× it uses three attachments:
 
 | Attachment index | View in framebuffer `i` | Samples | Load / store | Initial → subpass → final layout |
 | --- | --- | --- | --- | --- |
-| `0` | Shared transient MSAA color view | Selected count | `CLEAR` / `STORE` | `UNDEFINED` → `COLOR_ATTACHMENT_OPTIMAL` → `COLOR_ATTACHMENT_OPTIMAL` |
+| `0` | Shared transient MSAA color view | Selected count | `CLEAR` / `DONT_CARE` | `UNDEFINED` → `COLOR_ATTACHMENT_OPTIMAL` → `COLOR_ATTACHMENT_OPTIMAL` |
 | `1` | Shared depth view | Same as color | `CLEAR` / `DONT_CARE` for depth | `UNDEFINED` → `DEPTH_STENCIL_ATTACHMENT_OPTIMAL` → `DEPTH_STENCIL_ATTACHMENT_OPTIMAL` |
 | `2` | Swapchain color view `i`, the resolve target | `VK_SAMPLE_COUNT_1_BIT` | `DONT_CARE` / `STORE` | `UNDEFINED` → `COLOR_ATTACHMENT_OPTIMAL` → `PRESENT_SRC_KHR` |
+
+Above 1× the multisampled attachment stores nothing: the subpass resolves it into attachment `2`, which is the only consumed output, and the resolve mode and store operation are independent, so discarding the unresolved samples does not change the resolved values; it only avoids writing the tile back to memory. The transient image also requests a lazily allocated memory type, so a driver that exposes one can keep it in tile memory entirely. At 1× the color attachment is the swapchain image and must store.
 
 At 1× it uses two attachments: attachment `0` is the swapchain image itself and also carries the final `PRESENT_SRC_KHR` layout, attachment `1` is depth, and `pResolveAttachments` is null.
 
 [`Framebuffer::createFramebuffers`](../../app/src/main/cpp/src/zenith/graphics/renderpass/framebuffer.cpp#L35-L62) selects exactly those views in that order and sets `attachmentCount` to 3 or 2 to match the pass. Above 1×, each framebuffer changes the resolve view with `i` and refers to the **same two** color/depth attachments for the multisampled work. At 1×, each framebuffer refers to its own swapchain view plus the shared depth view. The render pass describes how the attachments are used; the framebuffer identifies the specific views and dimensions used for that instance. The primary command buffer chooses `framebuffer[i]` and supplies white color and depth `1.0` with stencil `0` as the clear entries. The pass always provides two clear values; the 1× pass ignores the unused resolve description. See [primary recording](command-buffers.md#primary-recording).
 
-Source: [renderpass.cpp, subpass and external dependency](../../app/src/main/cpp/src/zenith/graphics/renderpass/renderpass.cpp#L59-L91).
+Source: [renderpass.cpp, subpass and external dependency](../../app/src/main/cpp/src/zenith/graphics/renderpass/renderpass.cpp#L71-L86).
 
 ```cpp
 VkSubpassDescription subpass{};

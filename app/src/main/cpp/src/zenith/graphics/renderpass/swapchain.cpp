@@ -256,11 +256,20 @@ void ZenithVK::Graphics::Swapchain::createImage(u32 width, u32 height, VkFormat 
         m_getImageMemoryRequirements(device, created, &requirements);
         VkPhysicalDeviceMemoryProperties types{};
         m_getPhysicalDeviceMemoryProperties(m_vulkanDevice->GetPhysicalDevice(), &types);
-        u32 type = 0;
-        while (type < types.memoryTypeCount) {
-            if ((requirements.memoryTypeBits & (1u << type)) &&
-                (types.memoryTypes[type].propertyFlags & properties) == properties) break;
-            ++type;
+        const auto findType = [&](VkMemoryPropertyFlags required) -> u32 {
+            for (u32 i = 0; i < types.memoryTypeCount; ++i) {
+                if ((requirements.memoryTypeBits & (1u << i)) &&
+                    (types.memoryTypes[i].propertyFlags & required) == required) {
+                    return i;
+                }
+            }
+            return types.memoryTypeCount;
+        };
+        u32 type = findType(properties);
+        if (type == types.memoryTypeCount && (properties & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT)) {
+            // Not every driver exposes lazily allocated memory. Falling back to the regular device
+            // local type keeps the image usable; only the tile-memory optimization is lost.
+            type = findType(properties & ~VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT);
         }
         if (type == types.memoryTypeCount) throw std::runtime_error("No compatible image memory type");
         VkMemoryAllocateInfo alloc{};
@@ -285,8 +294,15 @@ VkImageView ZenithVK::Graphics::Swapchain::createAttachment(VkFormat format, VkS
     const auto extent = m_swapchain_details.extent;
     VkImage created = VK_NULL_HANDLE;
     VkDeviceMemory allocated = VK_NULL_HANDLE;
+    // A transient attachment is only accessed as a framebuffer attachment inside the render pass, so
+    // a lazily allocated memory type lets the driver keep it in tile memory instead of backing it in
+    // system memory. createImage falls back to the device-local type when the driver exposes none.
+    VkMemoryPropertyFlags properties = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    if (usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) {
+        properties |= VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
+    }
     createImage(extent.width, extent.height, format, samples, VK_IMAGE_TILING_OPTIMAL, usage,
-                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, created, allocated);
+                properties, created, allocated);
     try {
         const auto view = createImageView(created, format, aspect);
         image = created;

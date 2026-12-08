@@ -52,7 +52,12 @@ void ZenithVK::Graphics::Renderpass::createRenderPass() {
     colorAttachment.format = m_targetSwapchain->GetSwapchainDetails().format.format;
     colorAttachment.samples = m_targetSwapchain->GetAntialiasingMethod<Msaa>()->GetSamplesCount();
     colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    // Above 1x the resolve attachment is the consumed output; the multisampled contents have no
+    // reader afterwards, so discarding them avoids writing the tile back to memory. The resolve
+    // mode and the store operation are independent, so this is valid and does not affect the
+    // resolved values. At 1x this attachment is the swapchain image itself and must be stored.
+    colorAttachment.storeOp = colorAttachment.samples != VK_SAMPLE_COUNT_1_BIT ? VK_ATTACHMENT_STORE_OP_DONT_CARE
+                                                                              : VK_ATTACHMENT_STORE_OP_STORE;
     colorAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     colorAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;

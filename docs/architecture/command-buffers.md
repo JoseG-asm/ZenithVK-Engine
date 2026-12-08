@@ -157,7 +157,7 @@ flowchart TD
 
 | Change | What the recorded command refers to | Consequence |
 | --- | --- | --- |
-| Change matrix bytes in the same mapped UBO range | The secondary binds a descriptor set; it does not record a literal matrix. | Existing command data can be reused if the backing data writes are correctly synchronized. `prepareDraw` rewrites the UBO for `i` before every submission. |
+| Change matrix bytes in the same mapped UBO range | The secondary binds a descriptor set; it does not record a literal matrix. | Existing command data can be reused if the backing data writes are correctly synchronized. `prepareDraw` updates the UBO for `i` before every submission, skipping the copy when the camera inputs or the model matrix are unchanged. |
 | Rewrite a descriptor set or change the bound set | Bound set handles and descriptor lifetime are part of execution. Updating contents has Vulkan usage restrictions for sets referred to by recorded or pending commands. | A component `rebind` or texture `rebind` is a scene-generation change. The scene waits for submitted work before replacing components; the renderer recreates the whole generation for swapchain changes. |
 | Replace a vertex buffer or change draw count | The buffer handle, offset, and draw arguments are recorded. | The secondary needs an appropriate new recording; `Scene::addObject`/`removeObject`/`addComponent`/`removeEntity` invalidate before freeing. |
 | Add, remove, or replace a `Renderable` | The primary contains the secondary list it captured when recorded. | The scene waits for submitted work and invalidates primaries, so the next frame re-executes the new list. |

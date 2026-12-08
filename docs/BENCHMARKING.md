@@ -82,6 +82,18 @@ This knob changes queue depth, not rendering: the render pass, its attachments, 
 
 Queue depth is not free. Each additional image reserves a full-size color target plus its views and framebuffer, roughly 9.3 MB per image at 2400×970 in `B8G8R8A8_SRGB`, so moving from four to six images costs about 18.6 MB of graphics memory on a device where that budget competes with textures. A deeper queue also adds presentation latency: a submitted frame may wait behind more queued frames before it is scanned out, which is invisible in `interval` but visible to the user. Treat a deeper queue as a measured trade-off, not a default improvement, and keep `0` for shipped builds.
 
+## Acceptance criteria for a change
+
+A change is accepted as a Phase-2 performance improvement only when all of the following hold. The list exists so that a plausible hypothesis is not mistaken for a measured gain.
+
+1. **Comparable evidence.** At least three windows per side, captured on the same device in the same thermal and charging state, interleaved (`A/B/A/B`), with `n=600`, `skipped=0`, and identical `BENCHMARK state` except for the variable under test.
+2. **Signal above noise.** The reported metric moves beyond the spread between windows of the same side, comparing medians of per-window `p50` values. A single window, or a difference smaller than the run-to-run spread, is not evidence.
+3. **Questionable regressions excluded.** `gpu p50` must not regress. A host-side change that improves `prepare` but adds a blocking wait is rejected regardless of the average.
+4. **Quality unchanged.** Sample count, sample shading, formats, color space, extent, and pre-transform remain those the project intends to ship. Attribution runs that lower them are never the accepted configuration.
+5. **Synchronization unchanged or stronger.** `fence`, `acquire`, `image`, `present`, and `presentCall` do not grow, and no new host wait, barrier, or dependency is introduced on the submission path.
+6. **Cache preserved.** The command-buffer cache still holds: a change that forces re-recording every frame shows up as growing `prepare` or `submit` and is rejected even when the render pass gets cheaper.
+7. **Recorded outcome.** The window numbers, the criterion that moved, and whether the change was kept are recorded in `docs/DEVELOPMENT_STATE.md`, so a later regression can be attributed instead of guessed.
+
 ## Limitations
 
 - The instrument reports where time goes; it does not explain why a draw costs what it costs. Per-draw and per-attachment attribution needs GPU counters that this renderer does not collect.

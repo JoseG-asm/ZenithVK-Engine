@@ -154,7 +154,7 @@ ubo.proj[1][1] *= -1.0f;
 ubo.proj = target.clipTransform * ubo.proj;
 ```
 
-Source: [shader.cpp, `UniformBuffer::updateCameraBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L122-L144).
+Source: [shader.cpp, `UniformBuffer::updateCameraBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L128-L163).
 
 `clipTransform` is a rotation about Z by the current transform's angle, with its X column negated for horizontally mirrored transforms. The resulting clip-space point is $C \cdot (\mathrm{Yflip} \cdot P) \cdot V \cdot M \cdot \mathbf p$. This is the pre-rotation step: the renderer keeps the swapchain image in the identity orientation declared by `preTransform` and rotates the geometry in clip space so composition places it upright in the surface. The projection aspect is a display-space quantity; `C` changes the orientation of the projected geometry, not its proportions.
 
@@ -205,7 +205,7 @@ $$
 
 with `deltaTime` measured in seconds by the monotonic clock between callbacks, or from thread entry for the first callback. For a delta of `0.016 s`, the increment is `0.72°`, approximately `0.01257 rad`. This `45°/s` angular speed is independent of the camera's `45°` field of view.
 
-`Scene::prepareDraws` then calls each object's `prepareDraw` for the acquired image. [`CommandEncoder::prepareDraw`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L52-L57) computes `view`, `proj`, `clipTransform`, and `Transform::getModelMatrix()` and writes the camera and transform buffers for that image before recording. Sets 0 and 2 refer to those ranges. The animation advances before the matrix calculation, and the coherent writes finish before the submission that consumes them, including the first draw for each image.
+`Scene::prepareDraws` then calls each object's `prepareDraw` for the acquired image. [`CommandEncoder::prepareDraw`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L52-L57) computes `view`, `proj`, `clipTransform`, and `Transform::getModelMatrix()` and updates the camera and transform buffers for that image before recording. Both updates cache their last inputs per image: the matrices and the copy are skipped when the eye, aspect, `clipTransform`, or model matrix are unchanged, so only the animated object writes each frame. Sets 0 and 2 refer to those ranges. The animation advances before the matrix calculation, and the coherent writes finish before the submission that consumes them, including the first draw for each image.
 
 ```mermaid
 flowchart LR

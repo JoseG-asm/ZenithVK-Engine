@@ -107,6 +107,20 @@ namespace ZenithVK::Graphics {
         std::vector<std::unique_ptr<Buffer>> uniformCameraBuffers;
         std::vector<std::unique_ptr<Buffer>> uniformTransformBuffers;
 
+        // A camera update costs a lookAt, a perspective and a copy, and prepareDraw used to repeat
+        // it for every draw and every image even though the camera only changes with the surface.
+        // The cached inputs make an unchanged camera a no-op; the buffers are host coherent, so the
+        // previous contents remain valid. Both caches are cleared by the allocate methods.
+        std::vector<glm::vec3> m_lastCameraPositions;
+        std::vector<bool> m_cameraCacheValid;
+        std::vector<float> m_lastCameraAspects;
+        std::vector<glm::mat4> m_lastClipTransforms;
+
+        // A static object's transform is the same matrix every frame; skipping an identical copy
+        // keeps the per-object cost proportional to what actually moved.
+        std::vector<glm::mat4> m_lastTransforms;
+        std::vector<bool> m_transformCacheValid;
+
     };
 
     class VertexBuffer {

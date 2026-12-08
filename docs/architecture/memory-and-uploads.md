@@ -36,7 +36,7 @@ Source: [buffer.cpp, binding, mapping, and rollback](../../app/src/main/cpp/src/
 }
 ```
 
-[`Swapchain::createImage`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L234-L281) repeats the same type-selection scheme for images. It creates a 2D image with the supplied extent, format, samples and usage, sets depth/levels/array layers to one, uses exclusive sharing and `UNDEFINED` initial layout, queries memory requirements, allocates, and binds at offset zero. The name of the helper does not imply that `Swapchain` owns every image it creates; it returns image and memory handles by reference to the texture or render target owner.
+[`Swapchain::createImage`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L234-L290) repeats the same type-selection scheme for images. It creates a 2D image with the supplied extent, format, samples and usage, sets depth/levels/array layers to one, uses exclusive sharing and `UNDEFINED` initial layout, queries memory requirements, allocates, and binds at offset zero. When the usage includes `TRANSIENT_ATTACHMENT`, the caller asks for `LAZILY_ALLOCATED` in addition to `DEVICE_LOCAL`; the type search retries without that bit when the driver exposes no such memory type, so the image is still usable and only the tile-memory optimization is lost. The name of the helper does not imply that `Swapchain` owns every image it creates; it returns image and memory handles by reference to the texture or render target owner.
 
 ```mermaid
 flowchart TD
@@ -62,11 +62,11 @@ flowchart TD
 
 ### Vertex upload
 
-[`MeshManager::loadBruteVerticesData`](../../app/src/main/cpp/src/zenith/core/components/mesh_manager.cpp#L8-L20) creates a `VertexBuffer` that borrows the manager's CPU vertex vector. [`VertexBuffer::allocateBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L52-L76) computes `vertexCount × sizeof(Vertex)`, creates the host-visible/coherent staging buffer with `TRANSFER_SRC | VERTEX_BUFFER` usage, and copies the vector into its mapped pointer. It then creates a device-local destination with `TRANSFER_DST | VERTEX_BUFFER` usage. Only the device-local buffer is bound by the draw encoder.
+[`MeshManager::loadBruteVerticesData`](../../app/src/main/cpp/src/zenith/core/components/mesh_manager.cpp#L8-L20) creates a `VertexBuffer` that borrows the manager's CPU vertex vector. [`VertexBuffer::allocateBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L47-L71) computes `vertexCount × sizeof(Vertex)`, creates the host-visible/coherent staging buffer with `TRANSFER_SRC | VERTEX_BUFFER` usage, and copies the vector into its mapped pointer. It then creates a device-local destination with `TRANSFER_DST | VERTEX_BUFFER` usage. Only the device-local buffer is bound by the draw encoder.
 
 For the demo, the CPU vector contains four vertices. Each carries position, color, and UV; the stride is the actual `sizeof(Vertex)`, as defined by [the vertex interface](descriptors-and-shaders.md#the-shader-interface). The copy region starts at offset zero in both buffers and covers the same byte count.
 
-Source: [shader.cpp, vertex transfer and consumer dependency](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L88-L101).
+Source: [shader.cpp, vertex transfer and consumer dependency](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L73-L99).
 
 ```cpp
 m_cmdCopyBuffer(copyOperation, m_vertexStagingBuffer->GetBuffer(), m_vertexDeviceBuffer->GetBuffer(), 1, &copyRegion);
@@ -130,7 +130,7 @@ m_textureImageView = m_vulkanSwapChain->createImageView(m_textureImage, VK_FORMA
 rebind(m_vulkanSwapChain, m_textureSetFactory);
 ```
 
-[`Swapchain::uploadTexture`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L302-L328) records both barriers and the copy into a **single** one-shot command and waits once:
+[`Swapchain::uploadTexture`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L318-L344) records both barriers and the copy into a **single** one-shot command and waits once:
 
 | Operation | How it is recorded | Why it exists |
 | --- | --- | --- |
@@ -162,7 +162,7 @@ sequenceDiagram
 
 ### Persistent uniform mappings
 
-Camera and transform uniform buffers use a different path. [`UniformBuffer` allocation methods](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L107-L163) create one mapped `HOST_VISIBLE | HOST_COHERENT` buffer per image `i` for each uniform block. [`CommandEncoder::prepareDraw`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L52-L57) writes the camera and model ranges after the scene has waited for the image's last tracked graphics reader and before the consuming submit. The descriptor identity and mapping persist across frames. See [Frame Lifecycle](frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
+Camera and transform uniform buffers use a different path. [`UniformBuffer` allocation methods](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L109-L180) create one mapped `HOST_VISIBLE | HOST_COHERENT` buffer per image `i` for each uniform block. [`CommandEncoder::prepareDraw`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L52-L57) writes the camera and model ranges after the scene has waited for the image's last tracked graphics reader and before the consuming submit. Both writers cache their last inputs per image: the camera only recomputes `view`/`proj` when the eye position, the display aspect, or `clipTransform` changed, and the model copy is skipped when the matrix is byte-identical, so a static object costs no write at all and the camera costs no trigonometry per draw. The descriptor identity and mapping persist across frames. See [Frame Lifecycle](frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
 
 ```mermaid
 flowchart LR
@@ -190,8 +190,8 @@ An illustrative configuration of three swapchain images gives three camera buffe
 | --- | --- |
 | Texture staging | Reset by `TextureLoader::load` after the single `uploadTexture` submission completes. |
 | Texture view, image, and backing memory | [`TextureLoader::~TextureLoader`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L34-L43) destroys the view, destroys the image, and then frees its memory. A failed view creation or set allocation uses the same cleanup. |
-| Vertex staging and device buffer | [`VertexBuffer::~VertexBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L46-L49) resets the device buffer and then the staging buffer. |
-| Mapped UBOs | [`UniformBuffer::~UniformBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L111) releases through the owned buffer vectors. Teardown does not consult swapchain metadata. |
+| Vertex staging and device buffer | [`VertexBuffer::~VertexBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L41-L44) resets the device buffer and then the staging buffer. |
+| Mapped UBOs | [`UniformBuffer::~UniformBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L107) releases through the owned buffer vectors. Teardown does not consult swapchain metadata. |
 
 These points describe where destruction is called. The associated execution must have completed, and recordings that reference the released resources must not be submitted again. See [teardown](engine-lifecycle-and-ownership.md#teardown) and [command cache dependencies](command-buffers.md#what-gets-cached-and-when-it-is-invalidated).
 
