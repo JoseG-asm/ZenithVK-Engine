@@ -8,7 +8,7 @@ The render thread produces work on the CPU, the graphics queue orders GPU work, 
 
 ### Resource indexing
 
-[`Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.h) uses `MAX_FRAMES_IN_FLIGHT = 2`. Its [constructor](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L34-L128) creates one initially signaled fence and one acquire semaphore per slot, one initially signaled fence used only to drain an abandoned acquire, one render-finished semaphore per actual swapchain image (`SwapchainDetails::imageCount`), and one present-retirement fence per image when the device exposes `VK_KHR_swapchain_maintenance1` or `VK_EXT_swapchain_maintenance1`. A scene owns two graphics fences, `2 + N` binary semaphores, `N` present fences, and one drain fence for `N` images. `m_currentFrame` starts at `0`; acquire produces a separate local image index.
+[`Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.h) uses `MAX_FRAMES_IN_FLIGHT = 2`. Its [constructor](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L36-L140) creates one initially signaled fence and one acquire semaphore per slot, one initially signaled fence used only to drain an abandoned acquire, one render-finished semaphore per actual swapchain image (`SwapchainDetails::imageCount`), and one present-retirement fence per image when the device exposes `VK_KHR_swapchain_maintenance1` or `VK_EXT_swapchain_maintenance1`. A scene owns two graphics fences, `2 + N` binary semaphores, `N` present fences, and one drain fence for `N` images. `m_currentFrame` starts at `0`; acquire produces a separate local image index.
 
 | Resource | Index in this implementation | What it is used for |
 | --- | --- | --- |
@@ -28,9 +28,9 @@ The render thread produces work on the CPU, the graphics queue orders GPU work, 
 
 ### One frame through the source
 
-[`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L151-L167) starts the frame thread. The thread calls `initialize()` first and then `runFrames()`; `Application::onInitRenderer` only constructs the renderer. The update callback rotates the `"cube"` object. [`Renderer::runFrames`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L169-L245) owns result handling and recreation; it publishes an interval only after an accepted frame.
+[`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L159-L175) starts the frame thread. The thread calls `initialize()` first and then `runFrames()`; `Application::onInitRenderer` only constructs the renderer. The update callback rotates the `"cube"` object. [`Renderer::runFrames`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L177-L265) owns result handling and recreation; it publishes an interval only after an accepted frame.
 
-Source: [renderer.cpp, frame results, recreation and interval publication](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L186-L245).
+Source: [renderer.cpp, frame results, recreation and interval publication](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L196-L265).
 
 ```cpp
 while (m_running.load()) {
@@ -52,16 +52,16 @@ while (m_running.load()) {
 }
 ```
 
-On the path where the frame is accepted for presentation, [`Scene::drawScene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L322-L412) proceeds as follows:
+On the path where the frame is accepted for presentation, [`Scene::drawScene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L334-L432) proceeds as follows:
 
 1. **Wait and acquire.** `Scene` waits on `inFlightFence[f]`, clears the tracking entry for that slot, and calls `Swapchain::acquireNextImage` with `imageAvailable[f]`. Both waits request 50 ms per attempt. `VK_SUCCESS` and `VK_SUBOPTIMAL_KHR` provide index `i`.
 2. **Wait for the prior reader.** If another slot still tracks `i`, wait on that slot's graphics fence and clear its tracking entry. This wait proves the previous primary and secondaries for `i` have completed before recording or submission. If the same slot tracks the image, its fence was already observed at the start of the attempt.
 3. **Prepare for presentation reuse.** `preparePresentFence(i)` waits, when marked pending, for the present fence associated with `i`, then resets it. This proves the presentation engine has released the semaphore used by the previous present of this image and satisfies the requirement that the next present receive an unsignaled fence.
 4. **Update and record.** Run `onUpdate`, then `prepareDraws(i)`. For each renderable and for each entity with a complete component set, `prepareDraw` writes that object's camera and model UBOs for `i` and records its secondary. `CommandBuffer::begin` then records the primary, executing the collected secondaries.
-5. **Submit.** Reset `inFlightFence[f]` immediately before [`CommandBuffer::submit`](../../app/src/main/cpp/src/zenith/graphics/commandbuffers/commandbuffer.cpp#L312-L331). Submit `primary[i]` with a wait on `imageAvailable[f]` and a signal of `renderFinished[i]`. A successful submit records `i` against slot `f` before present.
+5. **Submit.** Reset `inFlightFence[f]` immediately before [`CommandBuffer::submit`](../../app/src/main/cpp/src/zenith/graphics/commandbuffers/commandbuffer.cpp#L314-L333). Submit `primary[i]` with a wait on `imageAvailable[f]` and a signal of `renderFinished[i]`. A successful submit records `i` against slot `f` before present.
 6. **Request presentation.** [`Swapchain::queuePresent`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L317-L331) passes `i`, `renderFinished[i]`, and the retirement fence for `i` when available. `Scene` marks that fence pending for `VK_SUCCESS`, `VK_SUBOPTIMAL_KHR`, `VK_ERROR_OUT_OF_DATE_KHR`, and `VK_ERROR_SURFACE_LOST_KHR`, because those results still enqueue the present queue operations. On success or suboptimal, the slot advances and `Renderer` publishes the elapsed CPU interval.
 
-Source: [scene.cpp, wait for the image's previous graphics submission](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L356-L362).
+Source: [scene.cpp, wait for the image's previous graphics submission](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L371-L378).
 
 ```cpp
 // The acquire semaphore orders GPU access, not host writes to the image's UBOs.
@@ -130,17 +130,17 @@ The fragments represent host call order and GPU/WSI dependencies; vertex shader 
 | Present fails with out-of-date or surface lost | The graphics submission was accepted and the present fence is marked pending. The loop recreates or stops according to the result. |
 | Present fails with another result | Stop after the accepted graphics submission. Outstanding queue work is handled by teardown. |
 
-Finite waits let the loop check for stop requests; they do not bound `join` or the teardown device wait. On every accepted frame, `Renderer` decrements a 30-frame counter and calls `Swapchain::needsRecreation(windowExtent())` when it reaches zero. A changed capability set triggers the same in-place recreation path as `VK_ERROR_OUT_OF_DATE_KHR`.
+Finite waits let the loop check for stop requests; they do not bound `join` or the teardown device wait. On every accepted frame, `Renderer` decrements a 30-frame counter and, when it reaches zero, compares the native window extent with the recorded display extent before calling `Swapchain::needsRecreation(windowExtent())`. The driver capability query costs milliseconds on mobile hardware, so it only runs when the window extent changed; a resize normally arrives through the Surface callback, which rebuilds the renderer. A changed capability set triggers the same in-place recreation path as `VK_ERROR_OUT_OF_DATE_KHR`.
 
-[`Renderer::recreateSwapchain`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L110-L138) requires the device to expose present fences. It calls `Device::waitForSubmittedWork()` (a bounded `vkDeviceWaitIdle` loop), then `Scene::waitForPresentation()`, then `createSwapchainResources()`, which passes the current swapchain as `oldSwapchain`. If either confirmation fails, or if creation throws, the loop stops and teardown decides whether the generation can be destroyed. For suboptimal results, recreation is attempted at most three times; after that the loop logs once and keeps rendering the current chain. Without present fences, the loop warns once about suboptimal and continues, and an out-of-date result stops the loop instead of recreating.
+[`Renderer::recreateSwapchain`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L111-L139) requires the device to expose present fences. It calls `Device::waitForSubmittedWork()` (a bounded `vkDeviceWaitIdle` loop), then `Scene::waitForPresentation()`, then `createSwapchainResources()`, which passes the current swapchain as `oldSwapchain`. If either confirmation fails, or if creation throws, the loop stops and teardown decides whether the generation can be destroyed. For suboptimal results, recreation is attempted at most three times; after that the loop logs once and keeps rendering the current chain. Without present fences, the loop warns once about suboptimal and continues, and an out-of-date result stops the loop instead of recreating.
 
-When dropping an acquired image before a successful graphics submit, [`Scene::abortAcquiredFrame`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L463-L494) waits for `m_acquireDrainFence`, resets it, and enqueues a wait-only batch that consumes the acquire semaphore. It then waits up to two seconds for that batch. The batch uses no frame fence, command buffer, or signal semaphore; the acquired image is left to swapchain teardown. Using a dedicated fence means a failed reset or submit that left the slot fence unsignaled never conflicts with the drain. A failed cleanup submit is logged and returns a error that stops the loop, leaving acquire completion to the teardown device wait. On device loss the function returns immediately because destruction of the lost device's objects is safe.
+When dropping an acquired image before a successful graphics submit, [`Scene::abortAcquiredFrame`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L483-L514) waits for `m_acquireDrainFence`, resets it, and enqueues a wait-only batch that consumes the acquire semaphore. It then waits up to two seconds for that batch. The batch uses no frame fence, command buffer, or signal semaphore; the acquired image is left to swapchain teardown. Using a dedicated fence means a failed reset or submit that left the slot fence unsignaled never conflicts with the drain. A failed cleanup submit is logged and returns a error that stops the loop, leaving acquire completion to the teardown device wait. On device loss the function returns immediately because destruction of the lost device's objects is safe.
 
 ### Present retirement and teardown
 
 `VkSwapchainPresentFenceKHR` signals after the present queue operations execute and after the presentation engine has taken a reference to the semaphore and swapchain. It may not mean that the image has been displayed or released for display, but it is the guarantee needed to reuse or destroy the binary semaphore payload and the swapchain generation. `preparePresentFence` waits and resets before the next present for that image, satisfying `VUID-VkSwapchainPresentFenceInfoKHR-pFences-07758`.
 
-`vkDeviceWaitIdle` alone does not establish presentation retirement. [`Renderer::releaseResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L247-L284) therefore performs two confirmations before destroying a generation:
+`vkDeviceWaitIdle` alone does not establish presentation retirement. [`Renderer::releaseResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L267-L304) therefore performs two confirmations before destroying a generation:
 
 1. `Device::waitForSubmittedWork()` retries `vkDeviceWaitIdle` for up to two seconds. `VK_ERROR_DEVICE_LOST` counts as completion because the lost device terminates work.
 2. `Scene::waitForPresentation()` waits up to two seconds for every present fence marked pending. Device loss counts as retirement.
@@ -195,6 +195,12 @@ This example elides recording, fence resets, updates, and metrics. At the fourth
 ### What the frame metrics measure
 
 `Renderer` samples `std::chrono::steady_clock` after each accepted frame and publishes the elapsed seconds since the last sample through a relaxed atomic `float`. The first interval starts at thread entry. The renderer publishes zero before the first sample and when the thread exits. FPS derives from the interval, which includes host waits, acquire, UBO work, recording or cache lookup, submit, present calls, retries, and any recreation that precedes the publication. It is neither GPU execution time nor a count of displayed frames.
+
+### Submission throughput and phase attribution
+
+With `MAILBOX` presentation and several swapchain images, the loop can submit far more often than the display scans out, so the published interval describes submission cadence. A `zenithvkBenchmark=true` build measures the same boundaries in more detail: [`Scene::drawScene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L334-L432) marks frame entry, the slot fence, the acquired image, retirement of that image's previous submission, the present slot, the end of preparation, the end of `vkQueueSubmit`, and the return of `vkQueuePresentKHR`. [`Benchmark::EndFrame`](../../app/src/main/cpp/src/zenith/graphics/benchmark.cpp#L172-L203) turns consecutive marks into one duration per phase, discards 300 warmup submissions, and reports percentiles of the submission interval, means per phase, and the GPU span distribution every 600 submissions, preceded by the WSI and attachment state that produced them. The option freezes the demo animation so two revisions run the same work, and it is compiled out entirely when disabled.
+
+A window only supports a comparison when its `state` line matches the other run in device, extents, `preTransform`, image count, present mode, sample count, and sample-shading state, and when `skipped=0`. The interval is still a throughput metric: displayed frames need `dumpsys SurfaceFlinger --latency` or a Perfetto trace. [Benchmark builds and measurement](../BENCHMARKING.md) defines the phases and the interpretation.
 
 ### CPU trace and GPU baseline
 

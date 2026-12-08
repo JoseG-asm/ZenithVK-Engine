@@ -161,7 +161,7 @@ On the valid path, set 1 connects that `sampler2D` to the uploaded `R8G8B8A8_SRG
 
 ### Shader modules and packaged assets
 
-[`compile.bat`](../../app/src/main/assets/shaders/compile.bat) is the manual Windows shader compilation path. The build packages the existing `.spv` files; it does not regenerate them from GLSL. `ZenithApplication` copies the packaged files to `filesDir`, and [`Renderer::createSwapchainResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L92-L93) passes the two absolute paths under `/data/data/com.mcdev.zenithengine/files/` to `Pipeline`.
+[`compile.bat`](../../app/src/main/assets/shaders/compile.bat) is the manual Windows shader compilation path. The build packages the existing `.spv` files; it does not regenerate them from GLSL. `ZenithApplication` copies the packaged files to `filesDir`, and [`Renderer::createSwapchainResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L93-L94) passes the two absolute paths under `/data/data/com.mcdev.zenithengine/files/` to `Pipeline`.
 
 [`AssetsManager::readSpirv`](../../app/src/main/cpp/src/zenith/graphics/assets_manager.cpp#L5-L24) reads the file in binary, rejects a size smaller than the five-word header, larger than the host address space, or not a multiple of `sizeof(u32)`, verifies the complete read, and checks the magic number, a nonzero version word, and a zero generator word. [`Shader::Shader`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L13-L24) then creates the module with `codeSize` equal to the word count times four. `Pipeline` uses each module with entry point `"main"` and retains the shader wrappers until teardown.
 

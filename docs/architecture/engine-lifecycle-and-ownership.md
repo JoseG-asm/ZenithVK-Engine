@@ -32,7 +32,7 @@ void ZenithVK::Core::Application::onCleanup() {
 
 ### Initialization
 
-[`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L55-L56) only stores the borrowed window, the asset directory, and a stopped state. [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L151-L167) sets the running flag and launches a `std::thread` that performs initialization, the frame loop, and teardown in sequence. [`Renderer::initialize`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L65-L77) constructs the instance, surface, physical device, and logical device, then calls `createSwapchainResources()`. Follow the dependency order:
+[`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L56-L57) only stores the borrowed window, the asset directory, and a stopped state. [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L159-L175) sets the running flag and launches a `std::thread` that performs initialization, the frame loop, and teardown in sequence. [`Renderer::initialize`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L66-L78) constructs the instance, surface, physical device, and logical device, then calls `createSwapchainResources()`. Follow the dependency order:
 
 | Step | What the code does | Why it is needed at that point |
 | --- | --- | --- |
@@ -45,7 +45,7 @@ void ZenithVK::Core::Application::onCleanup() {
 | 7. Descriptor layouts and pipeline | Creates `DescriptorSet`, including its layouts and pool, then creates `Pipeline`, loading the two packaged shader modules and forming a pipeline layout. | The pipeline needs the descriptor layouts and compatible render pass; individual descriptor sets are allocated as draw resources are constructed. |
 | 8. Scene, renderable, and commit | Constructs `Scene` with its slot and image synchronization, constructs one `Renderable`, adds it under `"cube"`, and commits the new generation in dependency order. | A renderable allocates its own camera/transform UBOs, set handles, texture set, mesh, and secondaries. The commit order releases the previous scene first, then the pipeline and descriptor owners it borrowed. |
 
-Source: [renderer.cpp, construction and commit order](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L79-L108).
+Source: [renderer.cpp, construction and commit order](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L80-L109).
 
 ```cpp
 auto commandBuffers = std::make_unique<Graphics::CommandBuffer>(m_vulkanDeviceInstance.get());
@@ -118,7 +118,7 @@ For example, with graphics family `0` and present family `1`, graphics commands 
 
 ### Debug validation and profiling options
 
-[`app/build.gradle.kts`](../../app/build.gradle.kts#L9-L12) reads four Gradle properties at configuration time and forwards them to CMake. The `debug` variant honors all four; `release` pins validation off, 64 samples, and sample shading on, while still honoring GPU timing because it adds measurement commands only.
+[`app/build.gradle.kts`](../../app/build.gradle.kts#L9-L13) reads five Gradle properties at configuration time and forwards them to CMake. The `debug` variant honors all five; `release` pins validation off, 64 samples, and sample shading on, while still honoring GPU timing and the benchmark logger because they add measurement work only.
 
 | Property (default) | Compile definition | Effect and cost |
 | --- | --- | --- |
@@ -126,8 +126,9 @@ For example, with graphics family `0` and present family `1`, graphics commands 
 | `zenithvkGpuTiming` (`false`) | `ZENITHVK_GPU_TIMING=ON/OFF` | Creates a timestamp query pool and logs render-pass spans. Both variants honor it. Off adds no query commands or host reads. On adds one query reset and two timestamp writes per frame plus one non-blocking readback per completed submission; it adds no queue wait and does not force command-buffer re-recording. |
 | `zenithvkMaxSamples` (`64`) | `ZENITHVK_MAX_SAMPLES=N` | Caps the coverage sample count. Accepted values are 1, 2, 4, 8, 16, 32, and 64. Setting 1 selects the direct 1× path. The `debug` variant honors it; `release` pins 64. Reducing it changes image quality and must not be used to mask a performance regression. |
 | `zenithvkSampleShading` (`true`) | `ZENITHVK_SAMPLE_SHADING=ON/OFF` | Uses full sample shading when the device supports it. The `debug` variant honors it; `release` pins ON. Disabling it changes fragment work and image quality. |
+| `zenithvkBenchmark` (`false`) | `ZENITHVK_BENCHMARK=ON/OFF` | Logs one `BENCHMARK` report per window of 600 completed submissions after a 300-frame warmup: submission interval percentiles, one duration per frame phase, the GPU span distribution, and the WSI capability poll cost, preceded by a `BENCHMARK state` line with the measured environment. It also freezes the demo animation so revisions run the same workload. Off compiles the logger's translation unit to nothing and every call site to an inline no-op; on adds eight `steady_clock` reads per frame. See [benchmark builds and measurement](../BENCHMARKING.md). |
 
-The repository's tracked `gradle.properties` currently sets `zenithvkGpuTiming=true`, so builds from this branch include the timing instrumentation in both variants until that line is removed or set to `false`. Each distinct combination produces a separate CMake build directory under `app/.cxx`; changing a property triggers a native reconfigure. The configure log prints `ZenithVK native options: validation=... gpuTiming=... maxSamples=... sampleShading=...`. The renderer then prints `GPU timing enabled`, `GPU timing disabled at build time`, or `GPU timing unavailable` with the reason (`timestampValidBits=0`, a non-positive `timestampPeriod`, or query-pool creation failure) during initialization. Check those lines before interpreting a capture. The validation path is described below; the other options exist so a device comparison can hold the scene constant while varying one rendering property.
+The repository's tracked `gradle.properties` currently sets `zenithvkGpuTiming=true` and `zenithvkBenchmark=true`, so builds from this branch include the timing instrumentation in both variants and the benchmark logger until those lines are removed or set to `false`. Each distinct combination produces a separate CMake build directory under `app/.cxx`; changing a property triggers a native reconfigure. The configure log prints `ZenithVK native options: validation=... gpuTiming=... maxSamples=... sampleShading=... benchmark=...`. The renderer then prints `GPU timing enabled`, `GPU timing disabled at build time`, or `GPU timing unavailable` with the reason (`timestampValidBits=0`, a non-positive `timestampPeriod`, or query-pool creation failure) during initialization. Check those lines before interpreting a capture. The validation path is described below; the other options exist so a device comparison can hold the scene constant while varying one rendering property.
 
 1. **The layer checks API use.** With the opt-in enabled, [`Instance::checkValidationLayerSupport`](../../app/src/main/cpp/src/zenith/graphics/devices/instance.cpp#L80-L91) looks for `VK_LAYER_KHRONOS_validation`. Missing or unsuccessful discovery leaves the layer list empty. Instance enumeration retries `VK_INCOMPLETE` a bounded number of times.
 2. **Layer settings request synchronization checks.** [`Instance::createInstance`](../../app/src/main/cpp/src/zenith/graphics/devices/instance.cpp#L134-L235) enumerates instance extensions both globally and for the named layer. It requests `validate_sync` through `VK_EXT_layer_settings` if the Khronos layer advertises it, otherwise it uses `VK_EXT_validation_features` if advertised. If neither is available, core validation can still run. Structures in `VkInstanceCreateInfo::pNext` are supplied with their enabled extensions and remain alive for the call. If creation returns `VK_ERROR_LAYER_NOT_PRESENT` or `VK_ERROR_EXTENSION_NOT_PRESENT` with the layer requested, the renderer logs the result and retries once with the base WSI extensions. If the optional WSI extensions themselves are rejected, a second retry drops their state, the validation `pNext` chain, and the debug-utils extension together.
@@ -235,9 +236,9 @@ flowchart LR
 
 ### Teardown
 
-The normal surface callback resets `Engine`; its destructor calls `Application::onCleanup`, which resets `m_renderer`. [`Renderer::~Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L286-L290) stores the stop flag and joins the render thread. The thread itself calls `releaseResources` before setting the running flag to false. Frame fence and acquire calls request finite timeouts, but the flag does not cancel an in-progress Vulkan call. JNI releases its window only after the renderer has been destroyed.
+The normal surface callback resets `Engine`; its destructor calls `Application::onCleanup`, which resets `m_renderer`. [`Renderer::~Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L306-L310) stores the stop flag and joins the render thread. The thread itself calls `releaseResources` before setting the running flag to false. Frame fence and acquire calls request finite timeouts, but the flag does not cancel an in-progress Vulkan call. JNI releases its window only after the renderer has been destroyed.
 
-Source: [renderer.cpp, `releaseResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L247-L284).
+Source: [renderer.cpp, `releaseResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L267-L304).
 
 ```cpp
 bool completionConfirmed = true;
@@ -269,7 +270,7 @@ m_vulkanInstance.reset();
 
 `Device::waitForSubmittedWork` retries `vkDeviceWaitIdle` every 50 ms for up to two seconds. A device-loss result counts as completion; any other persistent failure returns false. `Scene::waitForPresentation` retires every pending present fence with a two-second budget per fence; device loss counts as retirement. If either confirmation fails, the renderer intentionally leaks the generation rather than issuing destruction calls the GPU or WSI might still require. The process is about to lose the renderer, and the leak is bounded to that unprovable generation.
 
-[`Scene::~Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L130-L133) clears its live renderables before destroying the per-image and per-slot synchronization objects. Their secondary command buffers are released while the command pool exists. [`Swapchain::~Swapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L100-L111) resets framebuffers, render pass, depth, and MSAA in **that order**, then destroys its swapchain image views and the swapchain. Finally, destroying the device wrapper and surface wrapper releases the logical device and Android surface resources before the instance is reset.
+[`Scene::~Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L142-L145) clears its live renderables before destroying the per-image and per-slot synchronization objects. Their secondary command buffers are released while the command pool exists. [`Swapchain::~Swapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L100-L111) resets framebuffers, render pass, depth, and MSAA in **that order**, then destroys its swapchain image views and the swapchain. Finally, destroying the device wrapper and surface wrapper releases the logical device and Android surface resources before the instance is reset.
 
 ```mermaid
 sequenceDiagram
@@ -294,7 +295,7 @@ sequenceDiagram
 
 ### Recreation
 
-`Renderer::recreateSwapchain` is called from the frame loop on out-of-date, on a capability change every 30 frames, and for up to three suboptimal results. It requires present fences, confirms submitted work and presentation retirement, then calls `createSwapchainResources()` with `oldSwapchain`. That function builds a complete new scene and graphics generation before replacing the members, so the new descriptors and pipeline never borrow destroyed old resources. If creation fails, the renderer stops the loop; teardown still uses the confirmations before attempting destruction.
+`Renderer::recreateSwapchain` is called from the frame loop on out-of-date, on a capability change detected by the 30-frame check when the window extent changed, and for up to three suboptimal results. It requires present fences, confirms submitted work and presentation retirement, then calls `createSwapchainResources()` with `oldSwapchain`. That function builds a complete new scene and graphics generation before replacing the members, so the new descriptors and pipeline never borrow destroyed old resources. If creation fails, the renderer stops the loop; teardown still uses the confirmations before attempting destruction.
 
 ## Vulkan Contract
 

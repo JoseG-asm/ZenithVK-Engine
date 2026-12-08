@@ -197,7 +197,7 @@ This is the result for an identity model matrix. In the demo the animation callb
 
 ### Per-frame upload and animation
 
-After acquiring an image, waiting for its tracked graphics submission, and preparing the present fence, `Scene` invokes `onUpdate`. In [`Renderer::runFrames`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L178-L185), the callback borrows `"cube"` and uses:
+After acquiring an image, waiting for its tracked graphics submission, and preparing the present fence, `Scene` invokes `onUpdate`. In [`Renderer::runFrames`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L186-L195), the callback borrows `"cube"` and uses:
 
 $$
 \Delta\theta_y = \operatorname{radians}(45^\circ)\,\Delta t,

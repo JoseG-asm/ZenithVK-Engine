@@ -118,6 +118,10 @@ set(ZENITH_SOURCES
         src/zenith/graphics/renderer.cpp
         src/zenith/graphics/renderer.h
 
+        # benchmark
+        src/zenith/graphics/benchmark.cpp
+        src/zenith/graphics/benchmark.h
+
         # jni methods
         native-lib.cpp
 )
@@ -136,12 +140,14 @@ if(NOT ZENITHVK_MAX_SAMPLES MATCHES "^(1|2|4|8|16|32|64)$")
     message(FATAL_ERROR "zenithvkMaxSamples must be one of 1, 2, 4, 8, 16, 32 or 64")
 endif()
 option(ZENITHVK_SAMPLE_SHADING "Use full sample shading when supported" ON)
-message(STATUS "ZenithVK native options: validation=${ZENITHVK_ENABLE_VULKAN_VALIDATION} gpuTiming=${ZENITHVK_GPU_TIMING} maxSamples=${ZENITHVK_MAX_SAMPLES} sampleShading=${ZENITHVK_SAMPLE_SHADING}")
+option(ZENITHVK_BENCHMARK "Log per-phase frame percentiles and the measured environment" OFF)
+message(STATUS "ZenithVK native options: validation=${ZENITHVK_ENABLE_VULKAN_VALIDATION} gpuTiming=${ZENITHVK_GPU_TIMING} maxSamples=${ZENITHVK_MAX_SAMPLES} sampleShading=${ZENITHVK_SAMPLE_SHADING} benchmark=${ZENITHVK_BENCHMARK}")
 target_compile_definitions(${CMAKE_PROJECT_NAME}
         PRIVATE ZENITHVK_ENABLE_VULKAN_VALIDATION=$<BOOL:${ZENITHVK_ENABLE_VULKAN_VALIDATION}>
                 ZENITHVK_GPU_TIMING=$<BOOL:${ZENITHVK_GPU_TIMING}>
                 ZENITHVK_MAX_SAMPLES=${ZENITHVK_MAX_SAMPLES}
-                ZENITHVK_SAMPLE_SHADING=$<BOOL:${ZENITHVK_SAMPLE_SHADING}>)
+                ZENITHVK_SAMPLE_SHADING=$<BOOL:${ZENITHVK_SAMPLE_SHADING}>
+                ZENITHVK_BENCHMARK=$<BOOL:${ZENITHVK_BENCHMARK}>)
 
 # Specifies libraries CMake should link to your target library. You
 # can link libraries from various origins, such as libraries defined in this

@@ -48,7 +48,7 @@ override fun surfaceDestroyed(holder: SurfaceHolder) {
 }
 ```
 
-The Activity declares the native methods itself. The `Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_...` exports in [`native-lib.cpp`](../../app/src/main/cpp/native-lib.cpp#L31-L89) implement the surface callbacks, and [the JNI exports in `renderer.cpp`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L193-L206) implement the metrics. This is the name-based JNI boundary: renaming or moving the Kotlin class changes the class name encoded in those C++ symbols.
+The Activity declares the native methods itself. The `Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_...` exports in [`native-lib.cpp`](../../app/src/main/cpp/native-lib.cpp#L31-L89) implement the surface callbacks, and [the JNI exports in `renderer.cpp`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L204-L217) implement the metrics. This is the name-based JNI boundary: renaming or moving the Kotlin class changes the class name encoded in those C++ symbols.
 
 Walk through the native callbacks on the successful single-surface path:
 
@@ -135,7 +135,7 @@ sequenceDiagram
 
 ### Thread and metrics boundary
 
-After constructing the renderer and scene, [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L138-L170) creates the thread that runs the frame. Its `m_running` is an atomic stop flag cleared before the destructor joins the thread. The Activity's separate `AtomicBoolean running` controls metric polling and is cleared in `onDestroy`; it does not stop the C++ loop. See [frame result handling](frame-lifecycle-and-synchronization.md#frame-result-handling-and-swapchain-recreation) for retry and exit behavior.
+After constructing the renderer and scene, [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L139-L178) creates the thread that runs the frame. Its `m_running` is an atomic stop flag cleared before the destructor joins the thread. The Activity's separate `AtomicBoolean running` controls metric polling and is cleared in `onDestroy`; it does not stop the C++ loop. See [frame result handling](frame-lifecycle-and-synchronization.md#frame-result-handling-and-swapchain-recreation) for retry and exit behavior.
 
 [`onPostCreate`](../../app/src/main/java/com/mcdev/zenithengine/ui/activities/ZenithBackendActivity.kt#L80-L102) polls `getCurrentFPS()` and `getCurrentFrameTime()` every 1,000 ms. It displays FPS only. Both getters load the same atomic CPU interval, independently per call; FPS is its reciprocal when positive. See [frame metrics](frame-lifecycle-and-synchronization.md#what-the-frame-metrics-measure).
 

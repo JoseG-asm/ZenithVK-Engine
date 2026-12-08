@@ -20,6 +20,7 @@
 #include "core/components/command_encoder.h"
 #include "graphics/driver.h"
 #include "graphics/util.h"
+#include "graphics/benchmark.h"
 
 #include <android/trace.h>
 #include <chrono>
@@ -140,7 +141,14 @@ bool ZenithVK::Graphics::Renderer::recreateSwapchain() {
 bool ZenithVK::Graphics::Renderer::swapchainNeedsRecreation() {
     if (!m_vulkanSwapchainInstance) return false;
     try {
-        return m_vulkanSwapchainInstance->needsRecreation(windowExtent());
+        const VkExtent2D extent = windowExtent();
+        // The driver capability query costs milliseconds, and a resize reaches the Surface callback,
+        // which rebuilds the renderer. The query therefore only runs for a window-extent change.
+        const auto& details = m_vulkanSwapchainInstance->GetSwapchainDetails();
+        if (extent.width == details.displayExtent.width && extent.height == details.displayExtent.height) {
+            return false;
+        }
+        return m_vulkanSwapchainInstance->needsRecreation(extent);
     } catch (const std::exception& error) {
         __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
                             "Swapchain capability query failed: %s", error.what());
@@ -176,6 +184,8 @@ void ZenithVK::Graphics::Renderer::runFrames() {
     u32 suboptimalRecreations = 0;
     bool warnedSuboptimalWithoutFences = false;
     const std::function<void(Scene&)> updateScene = [&lastUpdate](Scene& scene) {
+        // A benchmark run keeps the workload identical across revisions and runs.
+        if constexpr (Benchmark::ENABLED) return;
         const auto now = Clock::now();
         const float deltaTime = std::chrono::duration<float>(now - lastUpdate).count();
         lastUpdate = now;
@@ -186,6 +196,7 @@ void ZenithVK::Graphics::Renderer::runFrames() {
     while (m_running.load()) {
         const TraceSection trace("ZenithVK frame");
         const VkResult frameResult = m_scene->drawScene(m_running, updateScene);
+        Benchmark::EndFrame();
         if (frameResult == VK_TIMEOUT || frameResult == VK_NOT_READY) continue;
         if (frameResult == VK_ERROR_SURFACE_LOST_KHR) {
             __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
@@ -207,7 +218,16 @@ void ZenithVK::Graphics::Renderer::runFrames() {
         bool recreated = false;
         if (--framesUntilSurfaceCheck == 0) {
             framesUntilSurfaceCheck = SURFACE_CHECK_INTERVAL;
-            if (swapchainNeedsRecreation()) {
+            bool capabilitiesChanged = false;
+            if constexpr (Benchmark::ENABLED) {
+                const auto checkStart = Clock::now();
+                capabilitiesChanged = swapchainNeedsRecreation();
+                Benchmark::AddCapabilityCheck(
+                        std::chrono::duration<double, std::milli>(Clock::now() - checkStart).count());
+            } else {
+                capabilitiesChanged = swapchainNeedsRecreation();
+            }
+            if (capabilitiesChanged) {
                 __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG, "Surface capabilities changed; recreating");
                 if (!recreateSwapchain()) break;
                 recreated = true;

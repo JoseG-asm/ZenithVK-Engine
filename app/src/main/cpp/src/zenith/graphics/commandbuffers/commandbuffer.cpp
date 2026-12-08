@@ -10,6 +10,7 @@
 #include "graphics/buffers/buffer.h"
 #include "graphics/driver.h"
 #include "graphics/util.h"
+#include "graphics/benchmark.h"
 
 #include <algorithm>
 #include <limits>
@@ -241,6 +242,7 @@ void ZenithVK::Graphics::CommandBuffer::collectGpuTime(u32 imageIndex) {
 
     m_gpuTimeSumMs += ms;
     m_gpuTimeMaxMs = std::max(m_gpuTimeMaxMs, ms);
+    Benchmark::AddGpuSpan(ms);
     if (++m_gpuSampleCount == GPU_TIMING_SAMPLE_WINDOW) {
         __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
                             "GPU render span (%u frames): mean=%.3f ms max=%.3f ms",

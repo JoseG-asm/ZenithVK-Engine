@@ -17,6 +17,8 @@
 #include "graphics/pipelines/shader.h"
 #include "graphics/driver.h"
 #include "graphics/util.h"
+#include "graphics/benchmark.h"
+#include "graphics/antialiasing/msaa.h"
 
 #include <exception>
 #include <algorithm>
@@ -124,6 +126,16 @@ ZenithVK::Graphics::Scene::Scene(ZenithVK::Graphics::Pipeline *pipeline,
         VkFence fence = VK_NULL_HANDLE;
         checkCreation(m_createFence(deviceHandle, &fenceInfo, nullptr, &fence), "vkCreateFence (present)");
         present.handle = fence;
+    }
+
+    if constexpr (Benchmark::ENABLED) {
+        // The measured workload depends on these values, so they travel with every report.
+        const auto& details = m_vulkanSwapchain->GetSwapchainDetails();
+        Benchmark::SetEnvironment({details.displayExtent.width, details.displayExtent.height,
+                                   details.extent.width, details.extent.height,
+                                   static_cast<u32>(details.preTransform), details.imageCount,
+                                   static_cast<u32>(details.present_mode),
+                                   static_cast<u32>(m_vulkanSwapchain->GetAntialiasingMethod<Msaa>()->GetSamplesCount())});
     }
 }
 
@@ -321,6 +333,7 @@ ZenithVK::Graphics::Scene::GetComponent<ZenithVK::Graphics::CommandEncoder>(Enti
 
 VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
                                              const std::function<void(Scene&)>& onUpdate) {
+    Benchmark::Mark(Benchmark::Phase::FrameBegin);
     if (!m_waitForFences || !m_resetFences) {
         Util::logVkResult(VK_ERROR_INITIALIZATION_FAILED, "Resolve frame fence entry points", m_currentFrame);
         return VK_ERROR_INITIALIZATION_FAILED;
@@ -336,6 +349,7 @@ VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
         return waitResult;
     }
     completeSubmission(m_currentFrame);
+    Benchmark::Mark(Benchmark::Phase::SlotFence);
 
     const VkSemaphore imageAvailable = m_imageAvailableSemaphores[m_currentFrame];
     u32 imageIndex = 0;
@@ -349,6 +363,7 @@ VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
     if (imageIndex >= m_renderFinishedSemaphores.size()) {
         return abortAcquiredFrame(VK_ERROR_INITIALIZATION_FAILED, "Select presentation semaphore", imageIndex, running);
     }
+    Benchmark::Mark(Benchmark::Phase::ImageAcquired);
 #if ZENITHVK_ENABLE_VULKAN_VALIDATION
     Util::logVkResult(acquireResult, "vkAcquireNextImageKHR", m_currentFrame, imageIndex);
 #endif
@@ -358,8 +373,10 @@ VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
     if (imageWaitResult != VK_SUCCESS) {
         return abortAcquiredFrame(imageWaitResult, "vkWaitForFences (previous image submission)", imageIndex, running);
     }
+    Benchmark::Mark(Benchmark::Phase::ImageRetired);
     const VkResult fenceReady = preparePresentFence(imageIndex, running);
     if (fenceReady != VK_SUCCESS) return abortAcquiredFrame(fenceReady, "Prepare present fence", imageIndex, running);
+    Benchmark::Mark(Benchmark::Phase::PresentSlot);
     try {
         onUpdate(*this);
         prepareDraws(imageIndex);
@@ -372,6 +389,7 @@ VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
     } catch (...) {
         return abortAcquiredFrame(VK_ERROR_UNKNOWN, "Prepare acquired frame", imageIndex, running);
     }
+    Benchmark::Mark(Benchmark::Phase::Prepared);
     const VkCommandBuffer commandBuffer = m_commandBuffers->GetCommandBuffer(imageIndex);
     // Waiting on this image's acquire semaphore orders the prior present wait before the next signal.
     const VkSemaphore renderFinished = m_renderFinishedSemaphores[imageIndex];
@@ -391,6 +409,7 @@ VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
         return submitResult;
     }
     m_submittedImages[m_currentFrame] = imageIndex;
+    Benchmark::Mark(Benchmark::Phase::Submitted);
 
     const VkFence presentFence = m_presentFences.empty() ? VK_NULL_HANDLE : m_presentFences[imageIndex].handle;
     const VkResult presentResult = m_vulkanSwapchain->queuePresent(renderFinished, imageIndex, presentFence);
@@ -406,6 +425,7 @@ VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
 #if ZENITHVK_ENABLE_VULKAN_VALIDATION
     Util::logVkResult(presentResult, "vkQueuePresentKHR", m_currentFrame, imageIndex);
 #endif
+    Benchmark::Mark(Benchmark::Phase::Presented);
 
     m_currentFrame = (m_currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
     return presentResult == VK_SUCCESS ? acquireResult : presentResult;

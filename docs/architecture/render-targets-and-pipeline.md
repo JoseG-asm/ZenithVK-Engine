@@ -8,7 +8,7 @@ The swapchain supplies the images Android can present. How the renderer writes t
 
 ### Swapchain selection and orientation
 
-[`Renderer::createSwapchainResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L79-L108) obtains the native window extent with `windowExtent()`, creates a `CommandBuffer`, and constructs `Swapchain` with the current swapchain handle as `oldSwapchain` when a generation already exists. [`Swapchain::createSwapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L162-L202) makes these decisions:
+[`Renderer::createSwapchainResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L80-L109) obtains the native window extent with `windowExtent()`, creates a `CommandBuffer`, and constructs `Swapchain` with the current swapchain handle as `oldSwapchain` when a generation already exists. [`Swapchain::createSwapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L162-L202) makes these decisions:
 
 1. Query surface capabilities, formats, and present modes. Capabilities describe what the WSI can accept, including image count limits, extent limits, transforms, and composite alpha modes. Empty format or present-mode lists and a missing `VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT` are rejected.
 2. Prefer `VK_FORMAT_B8G8R8A8_SRGB` with `VK_COLOR_SPACE_SRGB_NONLINEAR_KHR`; otherwise choose `formats[0]`. An `UNDEFINED` format is replaced with `VK_FORMAT_B8G8R8A8_SRGB`. Prefer `VK_PRESENT_MODE_MAILBOX_KHR`; fall back to `VK_PRESENT_MODE_FIFO_KHR`. FIFO queues requests in order; mailbox allows an older pending request to be replaced by a newer one. Graphics submissions and displayed frames can therefore have different rates.
@@ -18,7 +18,7 @@ The swapchain supplies the images Android can present. How the renderer writes t
 6. Use concurrent sharing if the graphics and present queue families differ, otherwise exclusive sharing. Select the first supported composite alpha mode. Pass the chosen `preTransform` and the caller's `oldSwapchain`.
 7. Pass `extent` as `imageExtent`. Log the window, display, and image extents, transform, image count, format, and present mode so a device capture identifies the configuration that produced a given result.
 
-[`Swapchain::needsRecreation`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L152-L160) re-runs selection and compares format, color space, present mode, transform, both extents, requested image count, and composite alpha. [`Renderer::runFrames`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L169-L245) performs that check every 30 frames and on `VK_ERROR_OUT_OF_DATE_KHR`.
+[`Swapchain::needsRecreation`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L152-L160) re-runs selection and compares format, color space, present mode, transform, both extents, requested image count, and composite alpha. [`Renderer::runFrames`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L177-L265) performs that check on `VK_ERROR_OUT_OF_DATE_KHR` and, every 30 frames, only after the native window extent stops matching the recorded display extent. The driver queries are skipped while the extent is unchanged because each costs milliseconds.
 
 Source: [swapchain.cpp, orientation and image extent](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L19-L55).
 
