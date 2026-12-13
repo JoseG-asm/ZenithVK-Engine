@@ -90,59 +90,30 @@ namespace ZenithVK::Graphics {
             return uniformCameraBuffers[index].get();
         }
 
-        Buffer* GetUboTransformBuffer(u32 index) {
-            return uniformTransformBuffers[index].get();
-        }
-
         void allocateCameraBuffer();
         void updateCameraBuffer(u32 currentImage, glm::vec3 cameraPos);
-
-        void allocateTransformBuffer();
-        void updateTransformBuffer(u32 currentImage, const glm::mat4& model);
-
+        /// Orbital variant: explicit look-at target and depth range. The stress camera uses it; the
+        /// demo path keeps the origin and the fixed near/far planes.
+        void updateCameraBuffer(u32 currentImage, glm::vec3 cameraPos, glm::vec3 target,
+                                float nearPlane, float farPlane);
 
     public:
         Device *m_vulkanDevice;
         Swapchain* m_vulkanSwapChain;
 
         std::vector<std::unique_ptr<Buffer>> uniformCameraBuffers;
-        std::vector<std::unique_ptr<Buffer>> uniformTransformBuffers;
 
         // A camera update costs a lookAt, a perspective and a copy, and the draw path used to repeat
         // it for every draw and every image even though the camera only changes with the surface.
         // The cached inputs make an unchanged camera a no-op; the buffers are host coherent, so the
-        // previous contents remain valid. Both caches are cleared by the allocate methods.
+        // previous contents remain valid. The cache is cleared by the allocate method.
         std::vector<glm::vec3> m_lastCameraPositions;
         std::vector<bool> m_cameraCacheValid;
         std::vector<float> m_lastCameraAspects;
         std::vector<glm::mat4> m_lastClipTransforms;
-
-        // A static object's transform is the same matrix every frame; skipping an identical copy
-        // keeps the per-object cost proportional to what actually moved.
-        std::vector<glm::mat4> m_lastTransforms;
-        std::vector<bool> m_transformCacheValid;
+        std::vector<glm::vec3> m_lastCameraTargets;
+        std::vector<float> m_lastCameraNear;
+        std::vector<float> m_lastCameraFar;
 
     };
-
-    class VertexBuffer {
-    public:
-        VertexBuffer(Device *device, const std::vector<Vertex>& vertices);
-        ~VertexBuffer();
-
-        void allocateBuffer();
-
-        /// Copies the vertex data into the shared upload batch; flush before the first draw.
-        void upload(Uploader& uploader);
-
-        Buffer *GetDeviceBuffer() {
-            return m_vertexDeviceBuffer.get();
-        }
-
-    private:
-
-        const std::vector<Vertex>& m_verticesReference;
-        Device *m_vulkanDevice;
-        std::unique_ptr<Buffer> m_vertexDeviceBuffer;
-    };
-
 }

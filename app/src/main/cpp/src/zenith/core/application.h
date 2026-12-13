@@ -20,17 +20,25 @@ namespace ZenithVK::Core {
     class Application : public IApplication {
     public:
         Application(ANativeWindow* androidWindow, const std::string& assetDirectory,
-                    const Graphics::RendererConfig& config = Graphics::RendererConfig{});
+                    const Graphics::EngineConfig& config = Graphics::EngineConfig{});
         ~Application() override;
 
         void onInitRenderer() override;
         void onMainLoop() override;
         void onCleanup() override;
 
+        /// Forwards the virtual joystick state to the renderer's camera input.
+        void onSticks(float leftX, float leftY, float rightX, float rightY);
+        /// Clears the sticks when the Activity loses focus or is paused.
+        void resetSticks();
+
+        /// Forwards a scene switch request to the renderer, which applies it between frames.
+        void requestScene(u32 sceneId);
+
     private:
         ANativeWindow* m_androidNativeWindow;
         std::string m_assetDirectory;
-        Graphics::RendererConfig m_config;
+        Graphics::EngineConfig m_config;
         std::unique_ptr<Graphics::Renderer> m_renderer;
     };
 }

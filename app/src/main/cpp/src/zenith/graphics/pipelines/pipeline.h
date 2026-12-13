@@ -35,6 +35,8 @@ namespace ZenithVK::Graphics {
         ~Pipeline();
 
         /// Sample shading effectively enabled on the graphics pipeline after capability negotiation.
+        [[nodiscard]] u32 GetInstanceStride() const noexcept { return m_instanceStride; }
+
         [[nodiscard]] bool IsSampleShadingEnabled() const noexcept { return m_sampleShadingEnabled; }
 
         VkPipelineLayout& GetPipelineLayout() {
@@ -51,6 +53,8 @@ namespace ZenithVK::Graphics {
         // requested renderer preferences for the sample-shading negotiation
         RendererConfig::Requested m_config;
         bool m_sampleShadingEnabled = false;
+        // Stride of instance binding 1, derived from minUniformBufferOffsetAlignment.
+        u32 m_instanceStride = 64;
 
         VkPipeline m_vulkanPipeline = VK_NULL_HANDLE;
         VkPipelineLayout m_vulkanPipelineLayout = VK_NULL_HANDLE;

@@ -3,7 +3,7 @@
 #include "graphics/renderer.h"
 
 ZenithVK::Core::Application::Application(ANativeWindow* androidWindow, const std::string& assetDirectory,
-                                         const Graphics::RendererConfig& config)
+                                         const Graphics::EngineConfig& config)
         : m_androidNativeWindow(androidWindow), m_assetDirectory(assetDirectory), m_config(config) {
 }
 
@@ -18,7 +18,17 @@ void ZenithVK::Core::Application::onMainLoop() {
     m_renderer->renderer();
 }
 
-void ZenithVK::Core::Application::onCleanup() {
+void ZenithVK::Core::Application::onSticks(float leftX, float leftY, float rightX, float rightY) {
+    if (m_renderer != nullptr) m_renderer->onSticks(leftX, leftY, rightX, rightY);
+}
+
+void ZenithVK::Core::Application::resetSticks() {
+    if (m_renderer != nullptr) m_renderer->resetSticks();
+}
+
+void ZenithVK::Core::Application::requestScene(u32 sceneId) {
+    if (m_renderer != nullptr) m_renderer->requestScene(sceneId);
+}void ZenithVK::Core::Application::onCleanup() {
     // destroy renderer
     m_renderer.reset();
 }

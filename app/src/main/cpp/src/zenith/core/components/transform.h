@@ -2,29 +2,19 @@
 
 #include "core/engine.h"
 
-// forward declarations
-namespace ZenithVK::Graphics {
-    class UniformBuffer;
-    class DescriptorSet;
-    class Device;
-    class Swapchain;
-}
-
 namespace ZenithVK::Graphics {
     // represents mat4 matrix expected by the shader set in binding = 0, set = 2
     struct alignas(16) ObjectTransform {
         glm::mat4 model;
     };
 
+    /**
+     * Object transform data. The model matrix is published into the scene's per-image transform arena
+     * and selected at draw time with a dynamic uniform offset, so the component owns no device memory.
+     */
     struct Transform {
-        Transform(Device* device, Swapchain* swapchain, DescriptorSet* descriptorSets);
-        ~Transform();
-        VkDescriptorSet GetDescriptorSet(u32 image) const { return m_sets[image]; }
-        void rebind(Swapchain* swapchain, DescriptorSet* descriptors);
-
-        UniformBuffer* GetUboTransformBuffer() {
-            return m_transformUboBuffer.get();
-        }
+        Transform() = default;
+        ~Transform() = default;
 
         glm::vec3 position = {0.f, 0.f, 0.f}; // position
         glm::vec3 rotation = {0.f, 0.f, 0.f}; // radians
@@ -76,13 +66,6 @@ namespace ZenithVK::Graphics {
             scale.y *= sy;
             scale.z *= sz;
         }
-
-    private:
-        DescriptorSet* m_globalDescriptorSets;
-        Device* m_vulkanDevice;
-
-        std::unique_ptr<UniformBuffer> m_transformUboBuffer;
-        std::vector<VkDescriptorSet> m_sets;
     };
 
 }

@@ -25,7 +25,20 @@ namespace ZenithVK::Graphics {
         // Returns false when completion could not be confirmed and the caller must not destroy GPU objects.
         [[nodiscard]] bool waitForSubmittedWork() const noexcept;
         bool HasPresentFences() const { return m_presentFencesEnabled; }
+        bool HasTimelineSemaphores() const { return m_timelineSemaphores; }
+        bool HasPresentWait() const { return m_presentWait; }
+        bool HasMemoryBudget() const { return m_memoryBudget; }
+        bool HasSynchronization2() const { return m_synchronization2; }
         VkInstance GetInstance() const { return m_vulkanInstance; }
+
+        struct MemoryBudget {
+            VkDeviceSize heapUsage[VK_MAX_MEMORY_HEAPS]{};
+            VkDeviceSize heapBudget[VK_MAX_MEMORY_HEAPS]{};
+            u32 heapCount = 0;
+        };
+
+        /// Queries VK_EXT_memory_budget. Returns false when the extension is unavailable or the query fails.
+        [[nodiscard]] bool TryGetMemoryBudget(MemoryBudget& budget) const noexcept;
 
         template<class T>
         T GetDeviceFunction(const char* name) const {
@@ -61,6 +74,10 @@ namespace ZenithVK::Graphics {
 
         VkDevice m_vulkanDevice{};
         bool m_presentFencesEnabled = false;
+        bool m_timelineSemaphores = false;
+        bool m_presentWait = false;
+        bool m_memoryBudget = false;
+        bool m_synchronization2 = false;
 
         /* graphics/presentation/transfer queues */
         std::tuple<VkQueue, VkQueue> m_deviceQueues;
@@ -74,5 +91,6 @@ namespace ZenithVK::Graphics {
         PFN_vkGetDeviceQueue m_getDeviceQueue = nullptr;
         PFN_vkGetDeviceProcAddr m_getDeviceProcAddr = nullptr;
         PFN_vkDeviceWaitIdle m_deviceWaitIdle = nullptr;
+        PFN_vkGetPhysicalDeviceMemoryProperties2 m_getPhysicalDeviceMemoryProperties2 = nullptr;
     };
 }

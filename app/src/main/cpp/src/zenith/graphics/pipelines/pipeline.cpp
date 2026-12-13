@@ -1,5 +1,9 @@
 #include "pipeline.h"
 
+#include <algorithm>
+#include <array>
+#include <vector>
+
 #include "graphics/devices/device.h"
 #include "graphics/pipelines/shader.h"
 #include "graphics/renderpass/swapchain.h"
@@ -70,8 +74,26 @@ void ZenithVK::Graphics::Pipeline::createGraphicsPipeline(VkShaderModule fragmen
     pipelineLayoutInfo.pushConstantRangeCount = 0;
     pipelineLayoutInfo.pPushConstantRanges = nullptr;
 
-    auto attributeDescriptions = Vertex::getAttributeDescriptions();
     auto bindingDescriptions = Vertex::getBindingDescriptions();
+    // Keep the returned array in a named variable: taking begin() and end() from two separate
+    // temporaries builds an invalid range and corrupts the vertex input state.
+    const auto meshAttributes = Vertex::getAttributeDescriptions();
+    std::vector<VkVertexInputAttributeDescription> attributeDescriptions(meshAttributes.begin(),
+                                                                        meshAttributes.end());
+    // Instance binding: the model matrix of each instance is read from the image's transform arena.
+    // The same pipeline also serves the traditional path, which binds that buffer with one instance and
+    // keeps the dynamic uniform block; the vertex shader decides which source to use.
+    const VkDeviceSize instanceStride = std::max<VkDeviceSize>(
+            64, m_vulkanDevice->GetProperties().limits.minUniformBufferOffsetAlignment);
+    m_instanceStride = static_cast<u32>(instanceStride);
+    bindingDescriptions.push_back({1, static_cast<u32>(instanceStride), VK_VERTEX_INPUT_RATE_INSTANCE});
+    const std::array<VkVertexInputAttributeDescription, 4> instanceAttributes{{
+            {3, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
+            {4, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
+            {5, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 32},
+            {6, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 48}}};
+    attributeDescriptions.insert(attributeDescriptions.end(), instanceAttributes.begin(),
+                                 instanceAttributes.end());
 
     VkPipelineVertexInputStateCreateInfo vertexInputInfo{};
     vertexInputInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -84,7 +106,11 @@ void ZenithVK::Graphics::Pipeline::createGraphicsPipeline(VkShaderModule fragmen
 
     /* input assembly state */
     configInfo.inputAssemblyInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-    configInfo.inputAssemblyInfo.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+    // Every mesh is submitted as an explicit triangle list: the stress cube emits 36 indices, the churn
+    // quads six vertices when non-indexed, and the demo quad six indices. A triangle strip reinterprets
+    // any index sequence as a continuous strip, so the cube's faces were connected by fold-over
+    // triangles with discontinuous UVs. The list topology is the only one the mesh formats ask for.
+    configInfo.inputAssemblyInfo.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     configInfo.inputAssemblyInfo.primitiveRestartEnable = VK_FALSE;
 
     int width, height;

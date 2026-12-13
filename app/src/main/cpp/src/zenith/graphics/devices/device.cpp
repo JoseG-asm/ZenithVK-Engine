@@ -6,6 +6,7 @@
 #include "graphics/util.h"
 
 #include <chrono>
+#include <cstring>
 #include <thread>
 
 
@@ -17,6 +18,25 @@ ZenithVK::Graphics::Device::Device(PhysicalDevice *physicalDevice, VkInstance in
     m_getDeviceQueue = driver.GetInstanceFunction<PFN_vkGetDeviceQueue>(instance, "vkGetDeviceQueue");
     m_getDeviceProcAddr = driver.GetInstanceFunction<PFN_vkGetDeviceProcAddr>(instance, "vkGetDeviceProcAddr");
     m_deviceWaitIdle = driver.GetInstanceFunction<PFN_vkDeviceWaitIdle>(instance, "vkDeviceWaitIdle");
+    m_timelineSemaphores = physicalDevice->HasTimelineSemaphores();
+    m_presentWait = physicalDevice->HasPresentWait();
+    m_memoryBudget = physicalDevice->HasMemoryBudget();
+    m_synchronization2 = physicalDevice->HasSynchronization2();
+    if (m_memoryBudget) {
+        // vkGetPhysicalDeviceMemoryProperties2 is core in 1.1; older instances may only expose the KHR alias.
+        try {
+            m_getPhysicalDeviceMemoryProperties2 = driver.GetInstanceFunction<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+                    instance, "vkGetPhysicalDeviceMemoryProperties2");
+        } catch (const std::exception&) {
+            try {
+                m_getPhysicalDeviceMemoryProperties2 = driver.GetInstanceFunction<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+                        instance, "vkGetPhysicalDeviceMemoryProperties2KHR");
+            } catch (const std::exception&) {
+                m_getPhysicalDeviceMemoryProperties2 = nullptr;
+                m_memoryBudget = false;
+            }
+        }
+    }
 
     createLogicalDevice();
 }
@@ -56,6 +76,23 @@ bool ZenithVK::Graphics::Device::waitForSubmittedWork() const noexcept {
         // A host allocation failure is not proof of completion. Keep retrying for a bounded period.
         std::this_thread::sleep_for(RETRY_INTERVAL);
     }
+}
+
+bool ZenithVK::Graphics::Device::TryGetMemoryBudget(MemoryBudget& budget) const noexcept {
+    budget = {};
+    if (!m_memoryBudget || !m_getPhysicalDeviceMemoryProperties2) return false;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT properties{};
+    properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+    VkPhysicalDeviceMemoryProperties2 memory{};
+    memory.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+    memory.pNext = &properties;
+    m_getPhysicalDeviceMemoryProperties2(m_physicalDeviceBase, &memory);
+    budget.heapCount = memory.memoryProperties.memoryHeapCount;
+    for (u32 i = 0; i < budget.heapCount && i < VK_MAX_MEMORY_HEAPS; ++i) {
+        budget.heapUsage[i] = properties.heapUsage[i];
+        budget.heapBudget[i] = properties.heapBudget[i];
+    }
+    return true;
 }
 
 void ZenithVK::Graphics::Device::createLogicalDevice() {
@@ -98,21 +135,50 @@ void ZenithVK::Graphics::Device::createLogicalDevice() {
     VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR maintenance{};
     maintenance.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR;
     maintenance.swapchainMaintenance1 = VK_TRUE;
+    VkPhysicalDeviceTimelineSemaphoreFeatures timeline{};
+    timeline.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+    timeline.timelineSemaphore = VK_TRUE;
+    VkPhysicalDeviceSynchronization2Features synchronization2{};
+    synchronization2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
+    synchronization2.synchronization2 = VK_TRUE;
+    if (m_timelineSemaphores) maintenance.pNext = &timeline;
+    if (m_synchronization2) {
+        if (m_timelineSemaphores) timeline.pNext = &synchronization2;
+        else maintenance.pNext = &synchronization2;
+    }
     const char* fenceExtension = m_physicalDevice->GetPresentFenceExtension();
     if (fenceExtension) createInfo.pNext = &maintenance;
+    else if (m_timelineSemaphores) createInfo.pNext = &timeline;
+    else if (m_synchronization2) createInfo.pNext = &synchronization2;
     VkResult result = m_createDevice(m_physicalDeviceBase, &createInfo, nullptr, &m_vulkanDevice);
-    if (fenceExtension && (result == VK_ERROR_FEATURE_NOT_PRESENT || result == VK_ERROR_EXTENSION_NOT_PRESENT)) {
-        Util::logVkResult(result, "vkCreateDevice (retry without optional present fences)");
-        const char* swapchain = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
-        createInfo.enabledExtensionCount = 1;
-        createInfo.ppEnabledExtensionNames = &swapchain;
+    if (result == VK_ERROR_FEATURE_NOT_PRESENT || result == VK_ERROR_EXTENSION_NOT_PRESENT) {
+        // Retry without the optional feature chain. Extensions stay enabled unless they are the
+        // maintenance extension that introduced the optional present fences.
+        Util::logVkResult(result, "vkCreateDevice (retry without optional features)");
+        std::vector<const char*> fallback;
+        fallback.reserve(extensions.size());
+        for (const char* name : extensions) {
+            if (fenceExtension != nullptr && std::strcmp(name, fenceExtension) == 0) continue;
+            fallback.push_back(name);
+        }
+        createInfo.enabledExtensionCount = static_cast<u32>(fallback.size());
+        createInfo.ppEnabledExtensionNames = fallback.data();
         createInfo.pNext = nullptr;
         fenceExtension = nullptr;
+        m_timelineSemaphores = false;
+        m_synchronization2 = false;
+        __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
+                            "Device retry without optional features: timelineSemaphores and synchronization2 disabled");
         result = m_createDevice(m_physicalDeviceBase, &createInfo, nullptr, &m_vulkanDevice);
     }
     Util::CHECK_VK_RESULT(result, "vkCreateDevice");
     m_presentFencesEnabled = fenceExtension != nullptr;
-    __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG, "Present fences: %s", fenceExtension ? fenceExtension : "unavailable");
+    __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG, "Present fences: %s",
+                        fenceExtension ? fenceExtension : "unavailable");
+    __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
+                        "Optional features: timelineSemaphores=%u presentWait=%u memoryBudget=%u synchronization2=%u",
+                        m_timelineSemaphores ? 1u : 0u, m_presentWait ? 1u : 0u, m_memoryBudget ? 1u : 0u,
+                        m_synchronization2 ? 1u : 0u);
 
     // graphics
     m_getDeviceQueue(m_vulkanDevice, m_physicalDevice->GetQueueIndex().graphicsFamily.value(), 0,
@@ -122,4 +188,3 @@ void ZenithVK::Graphics::Device::createLogicalDevice() {
                    &std::get<1>(m_deviceQueues));
 
 }
-

@@ -22,6 +22,18 @@ namespace ZenithVK::Graphics {
             data.erase(e);
         }
 
+        /// Detaches the component so the caller decides when its destructor runs, e.g. deferred
+        /// until the GPU submissions that reference it have retired.
+        std::unique_ptr<T> take(EntityID e) {
+            auto it_component = data.find(e);
+
+            if(it_component == data.end()) return nullptr;
+
+            std::unique_ptr<T> component = std::move(it_component->second);
+            data.erase(it_component);
+            return component;
+        }
+
         bool has(EntityID e) const {
             return data.find(e) != data.end();
         }

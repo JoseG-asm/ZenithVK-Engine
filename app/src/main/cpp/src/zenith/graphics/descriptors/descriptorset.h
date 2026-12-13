@@ -11,6 +11,7 @@ namespace ZenithVK::Graphics {
     class Swapchain;
     class UniformBuffer;
     class TextureLoader;
+    class TransformArena;
 }
 
 namespace ZenithVK::Graphics {
@@ -38,7 +39,8 @@ namespace ZenithVK::Graphics {
 
         VkDescriptorSet allocateDescriptorSet();
         std::vector<VkDescriptorSet> bindCameraSets(UniformBuffer* cameraUbo);
-        std::vector<VkDescriptorSet> bindTransformSets(UniformBuffer* transformUbo);
+        /// Allocates one dynamic uniform set per image pointing at that image's transform arena buffer.
+        std::vector<VkDescriptorSet> bindTransformArenaSets(TransformArena& arena);
         void releaseUniformSets(const std::vector<VkDescriptorSet>& sets) noexcept;
         void releaseTextureSet(VkDescriptorSet set) noexcept;
 
@@ -57,8 +59,7 @@ namespace ZenithVK::Graphics {
         void destroyDescriptorResources() noexcept;
         Pool* poolWithCapacity(u32 uniformSets, u32 textureSets);
         Pool* poolForHandle(VkDescriptorPool pool) noexcept;
-        std::vector<VkDescriptorSet> bindUniformSets(UniformBuffer* buffers, VkDescriptorSetLayout layout,
-                                                     bool camera);
+        std::vector<VkDescriptorSet> allocateUniformSets(VkDescriptorSetLayout layout);
 
         Device* m_vulkanDevice;
         const u32 m_imageCount;

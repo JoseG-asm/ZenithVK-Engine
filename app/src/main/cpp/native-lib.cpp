@@ -52,16 +52,32 @@ Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_onSurfaceChanged
         if (!chars) return;
         const auto release = [&](const char* value) { env->ReleaseStringUTFChars(filesDirectory, value); };
         const std::unique_ptr<const char, decltype(release)> directory(chars, release);
-        ZenithVK::Graphics::RendererConfig config;
-        config.requested.swapchainImages = 8;
-        config.requested.maxFramesInFlight = 3;
-        config.requested.presentMode = ZenithVK::Graphics::RendererConfig::PresentMode::Mailbox;
-        config.requested.maxSamples = 64;
-        config.requested.sampleShading = true;
-        config.requested.anisotropicFiltering = true;
-        config.requested.maxAnisotropy = 0;
-        config.validate();
+        ZenithVK::Graphics::EngineConfig config;
+        // Global renderer preferences: automatic swapchain depth unless an experiment overrides it,
+        // MAILBOX with FIFO fallback, MSAA, sample shading, anisotropy, instancing and pacing. The
+        // experimental 8/2 baseline sets swapchainImages = 8 explicitly; it is not an engine default.
+        config.renderer.requested.swapchainImages = 8;
+        config.renderer.requested.instancing = true;
+        config.renderer.requested.maxFramesInFlight = 2;
+        config.renderer.requested.presentMode = ZenithVK::Graphics::RendererConfig::PresentMode::Mailbox;
+        config.renderer.requested.maxSamples = 1;
+        config.renderer.requested.sampleShading = false;
+        config.renderer.requested.anisotropicFiltering = false;
+        config.renderer.requested.maxAnisotropy = 0;
+        config.renderer.validate();
+        // Global camera configuration: shared by every scene and never derived from scene parameters.
+        config.camera.moveSpeed = 4.0f;
+        config.camera.lookSpeed = 1.6f;
+        config.camera.deadzone = 0.15f;
+        config.camera.sensitivity = 1.0f;
+        config.camera.nearPlane = 0.1f;
+        config.camera.farPlane = 1000.0f;
+        // Stress preset: kept intact while Scene 1 is active and used when the runner switches back.
+        config.stressScene.objectCount = 1000;
+        config.stressScene.dynamic = true;
+        config.stressScene.churn = true;
 
+        config.initialScene = ZenithVK::Graphics::SceneId::Stress;
         auto engine = std::make_unique<Engine>(g_window.get(), directory.get(), config);
         engine->run();
         g_engine = std::move(engine);
@@ -101,4 +117,31 @@ Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_onSurfaceDestroy
     if (isCurrentSurface(env, sfc)) {
         releaseSurface(env);
     }
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_handleSticks(
+        JNIEnv *env, jobject thiz, jfloat leftX, jfloat leftY, jfloat rightX, jfloat rightY) {
+    // Runs on the Android input thread; the renderer stores the offsets behind CameraInput's mutex.
+    if (g_engine) {
+        g_engine->onSticks(static_cast<float>(leftX), static_cast<float>(leftY),
+                           static_cast<float>(rightX), static_cast<float>(rightY));
+    }
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_switchScene(JNIEnv *env, jobject thiz,
+                                                                           jint sceneId) {
+    // Any thread: the renderer only stores the request and applies it at a frame boundary.
+    if (g_engine) g_engine->requestScene(static_cast<u32>(sceneId));
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_handleSticksReset(JNIEnv *env,
+                                                                                  jobject thiz) {
+    // Cancel, pause and focus loss must not leave a stick latched at its last deflection.
+    if (g_engine) g_engine->resetSticks();
 }

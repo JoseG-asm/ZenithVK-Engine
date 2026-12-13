@@ -26,6 +26,35 @@ namespace ZenithVK::Graphics::Benchmark {
         u32 requestedImages{};      // RendererConfig image count, 0 when automatic
         bool sampleShading{};       // sample shading effectively enabled on the pipeline
         u32 framesInFlight{};       // frame slots allocated by Scene (requested clamp included)
+        u32 scene{};                // SceneId active for this window
+        u32 stressObjects{};        // extra stress draws composed by Scene, 0 when off
+        bool stressDynamic{};       // stress draws animate every frame
+        bool stressChurn{};         // meshes are created and retired while frames are in flight
+    };
+
+    /// Preparation-stage split. Times are per frame and the module keeps a mean per report window;
+    /// the counters are summed. Only a benchmark build fills it, so production pays nothing.
+    struct PrepareSample {
+        double retireMs = 0.0;        // RetirementQueue closures drained for the frame
+        double churnMs = 0.0;         // churn mesh creation and retirement
+        double collectMs = 0.0;       // building the draw candidate list
+        double groupMs = 0.0;         // grouping and vkCmdDraw recording
+        double animateMs = 0.0;       // matrix computation for animated objects
+        double uploadSubmitMs = 0.0;  // queue submission of the synchronous upload batch
+        double uploadWaitMs = 0.0;    // fence wait of the synchronous upload batch
+        double arenaMs = 0.0;         // TransformArena capacity growth
+        double transformMs = 0.0;     // transform arena writes
+        double recordMs = 0.0;        // vkBeginCommandBuffer..vkEndCommandBuffer of the secondary
+        u32 draws = 0;                // effective vkCmdDraw/vkCmdDrawIndexed calls
+        u32 objects = 0;              // draw candidates collected for the frame
+        u32 instances = 0;            // instances covered by those draws
+        u32 groups = 0;               // draws with instanceCount greater than one
+        u32 descriptorBinds = 0;      // vkCmdBindDescriptorSets calls
+        u32 bufferBinds = 0;          // vertex and index buffer binds
+        u32 recordings = 0;           // secondaries recorded this frame, 0 when the cache was reused
+        u32 uploads = 0;              // upload batches submitted this frame
+        u32 churnCreated = 0;
+        u32 churnRetired = 0;
     };
 
     // Phases are marked in submission order; the module derives one duration per consecutive pair.
@@ -45,13 +74,15 @@ namespace ZenithVK::Graphics::Benchmark {
     void Mark(Phase phase) noexcept;
     void EndFrame() noexcept;
     void AddGpuSpan(double milliseconds) noexcept;
-    void AddCapabilityCheck(double milliseconds) noexcept;
+    void AddCapabilityCheck(double milliseconds, bool fullQuery) noexcept;
+    void AddPrepareSample(const PrepareSample& sample) noexcept;
 #else
     inline void SetEnvironment(const Environment&) noexcept {}
     inline void Mark(Phase) noexcept {}
     inline void EndFrame() noexcept {}
     inline void AddGpuSpan(double) noexcept {}
-    inline void AddCapabilityCheck(double) noexcept {}
+    inline void AddCapabilityCheck(double, bool) noexcept {}
+    inline void AddPrepareSample(const PrepareSample&) noexcept {}
 #endif
 
 }

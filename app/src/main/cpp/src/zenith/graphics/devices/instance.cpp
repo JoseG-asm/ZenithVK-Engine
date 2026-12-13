@@ -131,7 +131,14 @@ void ZenithVK::Graphics::Instance::createInstance(bool requestValidation) {
         }
     }
     const u32 baseExtensionCount = static_cast<u32>(extensions.size());
-    bool validationLayerEnabled = requestValidation && checkValidationLayerSupport();
+    const bool layerAvailable = checkValidationLayerSupport();
+    bool validationLayerEnabled = requestValidation && layerAvailable;
+    // Definitive diagnostics: the build flag, the request and what the loader actually advertises. A
+    // requested layer that is not packaged shows up here instead of silently degrading.
+    __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
+                        "Vulkan validation: buildFlag=%d requested=%d layerAvailable=%d",
+                        ZENITHVK_ENABLE_VULKAN_VALIDATION ? 1 : 0, requestValidation ? 1 : 0,
+                        layerAvailable ? 1 : 0);
     bool debugUtilsEnabled = false;
     const char* synchronizationExtension = nullptr;
     VkDebugUtilsMessengerCreateInfoEXT debugCreateInfo{};

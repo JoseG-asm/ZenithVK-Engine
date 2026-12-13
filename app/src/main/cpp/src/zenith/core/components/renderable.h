@@ -19,9 +19,9 @@ namespace ZenithVK::Graphics {
     class UniformBuffer;
     class DescriptorSet;
     class Sampler2D;
-    struct DrawResources;
     class Camera;
     class MeshManager;
+    class BufferArena;
 }
 
 namespace ZenithVK::Graphics {
@@ -29,27 +29,29 @@ namespace ZenithVK::Graphics {
     public:
         Renderable(Pipeline* pipeline, DescriptorSet* sets, Swapchain* swapchain, Device* device,
                    CommandBuffer* commandBuffer, const std::string& texturePath,
-                   const RendererConfig& config);
+                   const RendererConfig& config, BufferArena& meshArena);
         ~Renderable();
 
         Transform* GetTransform() {
             return m_objectTransform.get();
         }
 
-        UniformBuffer* GetCameraBuffer();
-        UniformBuffer* GetTransformBuffer();
+        Camera* GetCamera() {
+            return m_objectCamera.get();
+        }
 
-        // Writes the camera and model uniforms for the acquired image. Recording itself is
-        // owned by the scene, which batches every draw into one buffer per image.
-        void updateUniforms(u32 imageIndex);
+        TextureLoader* GetTexture() {
+            return m_objectTexture.get();
+        }
+
+        MeshManager* GetMesh() {
+            return m_mesh.get();
+        }
 
         void SetTransform(std::unique_ptr<Transform>&& transform);
 
         // The scene installs this so replacing the transform can drop its cached recordings.
         void setInvalidationCallback(std::function<void()> callback);
-
-        // Resolves the component handles that a draw needs.
-        DrawResources drawResources() const;
 
     private:
         // contexts

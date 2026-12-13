@@ -44,11 +44,9 @@ set(ZENITH_SOURCES
         # components
         src/zenith/core/components/renderable.cpp
         src/zenith/core/components/renderable.h
-        src/zenith/core/components/transform.cpp
-        src/zenith/core/components/transform.h
         src/zenith/core/components/scene.cpp
         src/zenith/core/components/scene.h
-        src/zenith/core/components/camera.cpp
+        src/zenith/core/components/transform.h
         src/zenith/core/components/camera.h
         src/zenith/core/components/entity.cpp
         src/zenith/core/components/entity.h
@@ -62,6 +60,14 @@ set(ZENITH_SOURCES
         # graphics
         # renderer configuration (header-only)
         src/zenith/graphics/renderer_config.h
+        src/zenith/graphics/engine_config.h
+        # runtime scene selection (header-only)
+        src/zenith/graphics/scene_manager.h
+        # input (header-only)
+        src/zenith/graphics/input/camera_input.h
+        # camera controller (shared by every scene)
+        src/zenith/graphics/camera/camera_controller.cpp
+        src/zenith/graphics/camera/camera_controller.h
         # vulkan devices
         src/zenith/graphics/devices/instance.cpp
         src/zenith/graphics/devices/instance.h
@@ -91,6 +97,10 @@ set(ZENITH_SOURCES
         src/zenith/graphics/commandbuffers/commandpool.h
         src/zenith/graphics/buffers/buffer.cpp
         src/zenith/graphics/buffers/buffer.h
+        src/zenith/graphics/buffers/buffer_arena.cpp
+        src/zenith/graphics/buffers/buffer_arena.h
+        src/zenith/graphics/buffers/transform_arena.cpp
+        src/zenith/graphics/buffers/transform_arena.h
         src/zenith/graphics/buffers/depthbuffer.cpp
         src/zenith/graphics/buffers/depthbuffer.h
 

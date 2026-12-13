@@ -9,8 +9,19 @@ ZenithVK::Graphics::DepthBuffer::DepthBuffer(Device* device, Msaa* msaa, Swapcha
     m_destroyImageView = device->GetDeviceFunction<PFN_vkDestroyImageView>("vkDestroyImageView");
     m_destroyImage = device->GetDeviceFunction<PFN_vkDestroyImage>("vkDestroyImage");
     m_freeMemory = device->GetDeviceFunction<PFN_vkFreeMemory>("vkFreeMemory");
-    m_depthImageView = swapchain->createAttachment(m_depthFormat, msaa->GetSamplesCount(),
-            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, m_depthImage, m_depthImageMemory);
+    constexpr VkImageUsageFlags DEPTH_USAGE = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    try {
+        // The render pass discards depth (storeOp DONT_CARE), so the attachment only lives inside the
+        // subpass and can prefer low-latency, lazily allocated memory. The fallback keeps drivers that
+        // reject a transient depth attachment working; depth can become sampleable later by dropping
+        // both the transient usage and the lazily allocated preference.
+        m_depthImageView = swapchain->createAttachment(m_depthFormat, msaa->GetSamplesCount(),
+                DEPTH_USAGE | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
+                m_depthImage, m_depthImageMemory);
+    } catch (const std::exception&) {
+        m_depthImageView = swapchain->createAttachment(m_depthFormat, msaa->GetSamplesCount(), DEPTH_USAGE,
+                VK_IMAGE_ASPECT_DEPTH_BIT, m_depthImage, m_depthImageMemory);
+    }
 }
 
 ZenithVK::Graphics::DepthBuffer::~DepthBuffer() {

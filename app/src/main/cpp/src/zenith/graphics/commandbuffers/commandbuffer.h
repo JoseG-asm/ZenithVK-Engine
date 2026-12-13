@@ -50,10 +50,16 @@ namespace ZenithVK::Graphics {
 
         // single command shot
         VkCommandBuffer beginSingleTimeCommands();
-        void endSingleTimeCommands(VkCommandBuffer commandBuffer);
+        /// `submitMs` and `waitMs` optionally receive the host cost of the queue submission and of the fence wait, which the benchmark build uses to separate the synchronous upload phases.
+        void endSingleTimeCommands(VkCommandBuffer commandBuffer, double* submitMs = nullptr, double* waitMs = nullptr);
+        /// Releases a one-shot command buffer whose submission already completed.
+        void freeSingleTimeCommands(VkCommandBuffer commandBuffer) noexcept;
 
+        /// `timelineWait` orders uploaded bytes before any read in this submission; both are ignored when
+        /// the handle is null, which is the steady state after the first frames.
         [[nodiscard]] VkResult submit(const VkCommandBuffer& commandBuffer, const VkSemaphore& waitSemaphore,
-                                      const VkSemaphore& signalSemaphore, VkFence inFlightFence);
+                                      const VkSemaphore& signalSemaphore, VkFence inFlightFence,
+                                      VkSemaphore timelineWait = VK_NULL_HANDLE, u64 timelineValue = 0);
         [[nodiscard]] VkResult enqueueAcquireWait(VkSemaphore imageAvailable, VkFence completionFence);
 
     private:

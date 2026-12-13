@@ -45,6 +45,10 @@ namespace ZenithVK::Graphics {
         const VkPhysicalDeviceProperties& GetProperties() const { return m_properties; }
         u32 GetTimestampValidBits() const { return m_timestampValidBits; }
         const char* GetPresentFenceExtension() const { return m_presentFenceExtension; }
+        bool HasTimelineSemaphores() const { return m_timelineSemaphores; }
+        bool HasPresentWait() const { return m_presentWait; }
+        bool HasMemoryBudget() const { return m_memoryBudget; }
+        bool HasSynchronization2() const { return m_synchronization2; }
 
     private:
         bool selectCandidate(VkPhysicalDevice device, const Instance& instance);
@@ -62,6 +66,12 @@ namespace ZenithVK::Graphics {
         VkPhysicalDeviceProperties m_properties{};
         u32 m_timestampValidBits = 0;
         const char* m_presentFenceExtension = nullptr;
+        // Optional features negotiated from the candidate's advertised extensions. Each flag is only
+        // set when the feature was queried as supported; consumers must provide a fallback otherwise.
+        bool m_timelineSemaphores = false;
+        bool m_presentWait = false;
+        bool m_memoryBudget = false;
+        bool m_synchronization2 = false;
 
         // functions
         PFN_vkEnumeratePhysicalDevices m_enumeratePhysicalDevices = nullptr;

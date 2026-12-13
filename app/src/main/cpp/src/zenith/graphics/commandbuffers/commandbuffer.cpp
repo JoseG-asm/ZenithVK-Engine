@@ -13,6 +13,8 @@
 #include "graphics/benchmark.h"
 
 #include <algorithm>
+#include <chrono>
+#include <array>
 #include <limits>
 #include <stdexcept>
 
@@ -281,7 +283,7 @@ VkCommandBuffer ZenithVK::Graphics::CommandBuffer::beginSingleTimeCommands() {
     return commandBuffer;
 }
 
-void ZenithVK::Graphics::CommandBuffer::endSingleTimeCommands(VkCommandBuffer commandBuffer) {
+void ZenithVK::Graphics::CommandBuffer::endSingleTimeCommands(VkCommandBuffer commandBuffer, double* submitMs, double* waitMs) {
     const VkDevice device = m_vulkanDevice->GetDevice();
     VkSubmitInfo submitInfo{};
     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -292,9 +294,20 @@ void ZenithVK::Graphics::CommandBuffer::endSingleTimeCommands(VkCommandBuffer co
     try {
         Util::CHECK_VK_RESULT(m_endCommandBuffer(commandBuffer), "vkEndCommandBuffer (upload)");
         Util::CHECK_VK_RESULT(m_resetFences(device, 1, &m_controlOperations), "vkResetFences (upload)");
+        // The synchronous upload path is timed here so the benchmark can separate the queue submission
+        // from the fence wait instead of reporting one opaque flush cost.
+        const auto submitStart = std::chrono::steady_clock::now();
         Util::CHECK_VK_RESULT(m_queueSubmit(std::get<0>(m_vulkanDevice->GetQueues()), 1, &submitInfo, m_controlOperations),
                               "vkQueueSubmit (upload)");
+        const auto waitStart = std::chrono::steady_clock::now();
         const VkResult wait = m_waitForFences(device, 1, &m_controlOperations, VK_TRUE, UINT64_MAX);
+        const auto waitEnd = std::chrono::steady_clock::now();
+        if (submitMs != nullptr) {
+            *submitMs = std::chrono::duration<double, std::milli>(waitStart - submitStart).count();
+        }
+        if (waitMs != nullptr) {
+            *waitMs = std::chrono::duration<double, std::milli>(waitEnd - waitStart).count();
+        }
         if (wait != VK_SUCCESS && wait != VK_ERROR_DEVICE_LOST) {
             // An unsuccessful host wait cannot authorize unwinding the caller's staging allocation.
             if (!m_vulkanDevice->waitForSubmittedWork()) {
@@ -311,23 +324,48 @@ void ZenithVK::Graphics::CommandBuffer::endSingleTimeCommands(VkCommandBuffer co
     m_freeCommandBuffers(device, m_buffersAllocator, 1, &commandBuffer);
 }
 
+void ZenithVK::Graphics::CommandBuffer::freeSingleTimeCommands(VkCommandBuffer commandBuffer) noexcept {
+    if (commandBuffer == VK_NULL_HANDLE) return;
+    try {
+        m_freeCommandBuffers(m_vulkanDevice->GetDevice(), m_buffersAllocator, 1, &commandBuffer);
+    } catch (...) {
+        // A handle that cannot be freed is leaked rather than reused while the device may still read it.
+    }
+}
+
 VkResult ZenithVK::Graphics::CommandBuffer::submit(const VkCommandBuffer& commandBuffer,
                                                   const VkSemaphore& waitSemaphore,
-                                                  const VkSemaphore& signalSemaphore, VkFence inFlightFence) {
+                                                  const VkSemaphore& signalSemaphore, VkFence inFlightFence,
+                                                  VkSemaphore timelineWait, u64 timelineValue) {
     if (!m_queueSubmit) {
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
-    constexpr VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    constexpr VkPipelineStageFlags acquireStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    // The upload batch writes images and buffers that the draw reads; ALL_COMMANDS on the wait side is
+    // the conservative stage for a timeline dependency that covers copies and layout transitions.
+    constexpr VkPipelineStageFlags uploadStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    const bool waitForUploads = timelineWait != VK_NULL_HANDLE;
+    const std::array<VkSemaphore, 2> waitSemaphores{waitSemaphore, timelineWait};
+    const std::array<VkPipelineStageFlags, 2> waitStages{acquireStage, uploadStage};
+
+    VkTimelineSemaphoreSubmitInfo timelineInfo{};
+    timelineInfo.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+    timelineInfo.waitSemaphoreValueCount = 1;
+    timelineInfo.pWaitSemaphoreValues = &timelineValue;
+
     VkSubmitInfo submitInfo{};
     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &commandBuffer;
-    submitInfo.pWaitDstStageMask = &waitStage;
-    submitInfo.waitSemaphoreCount = 1;
-    submitInfo.pWaitSemaphores = &waitSemaphore;
+    submitInfo.pWaitDstStageMask = waitStages.data();
+    submitInfo.waitSemaphoreCount = waitForUploads ? 2u : 1u;
+    submitInfo.pWaitSemaphores = waitSemaphores.data();
     submitInfo.signalSemaphoreCount = 1;
     submitInfo.pSignalSemaphores = &signalSemaphore;
+    if (waitForUploads) {
+        submitInfo.pNext = &timelineInfo;
+    }
 
     return m_queueSubmit(std::get<0>(m_vulkanDevice->GetQueues()), 1, &submitInfo, inFlightFence);
 }

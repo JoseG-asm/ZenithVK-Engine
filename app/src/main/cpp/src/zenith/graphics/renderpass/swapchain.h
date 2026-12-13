@@ -25,6 +25,9 @@ namespace ZenithVK::Graphics {
         VkPresentModeKHR present_mode;
         VkExtent2D extent;
         VkExtent2D displayExtent;
+        /// Native window extent the swapchain was created for, before any pre-transform swap. This is the
+        /// coordinate space the recreation gate compares against.
+        VkExtent2D windowExtent{};
         VkSurfaceTransformFlagBitsKHR preTransform;
         VkCompositeAlphaFlagBitsKHR compositeAlpha;
         u32 requestedImageCount;
@@ -71,7 +74,16 @@ namespace ZenithVK::Graphics {
 
         [[nodiscard]] VkResult acquireNextImage(VkSemaphore imageAvailable, u64 timeoutNs, u32& imageIndex);
 
-        [[nodiscard]] VkResult queuePresent(VkSemaphore renderFinished, u32 imageIndex, VkFence retirementFence);
+        [[nodiscard]] VkResult queuePresent(VkSemaphore renderFinished, u32 imageIndex, VkFence retirementFence,
+                                            u64* presentId = nullptr);
+
+        /// True when `vkWaitForPresentKHR` is usable, which also means present ids are chained.
+        [[nodiscard]] bool HasPresentWait() const noexcept {
+            return m_waitForPresentKHR != nullptr;
+        }
+
+        /// Blocks until the presentation engine reports the given id as presented, or the timeout expires.
+        [[nodiscard]] VkResult waitForPresent(u64 presentId, u64 timeoutNs) const;
 
         // helpers to image for now  left here
         void createImage(uint32_t width, uint32_t height, VkFormat format, VkSampleCountFlagBits samples, VkImageTiling tiling, VkImageUsageFlags usage, VkMemoryPropertyFlags properties, VkImage& image, VkDeviceMemory& imageMemory);
@@ -125,7 +137,11 @@ namespace ZenithVK::Graphics {
         // sampled color attach
         std::unique_ptr<Msaa> m_msaaAttachment;
 
+        // monotonic present id used by optional pacing and presentation measurements
+        u64 m_presentId = 0;
+
         // functions
+        PFN_vkWaitForPresentKHR m_waitForPresentKHR = nullptr;
         PFN_vkQueuePresentKHR m_queuePresentKHR = nullptr;
         PFN_vkAcquireNextImageKHR m_acquireNextImageKHR = nullptr;
         PFN_vkGetPhysicalDeviceMemoryProperties m_getPhysicalDeviceMemoryProperties = nullptr;

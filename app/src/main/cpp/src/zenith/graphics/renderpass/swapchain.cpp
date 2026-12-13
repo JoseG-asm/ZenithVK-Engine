@@ -81,6 +81,16 @@ ZenithVK::Graphics::Swapchain::Swapchain(VkExtent2D windowExtent, Device* device
     m_getPhysicalDeviceSurfaceCapabilitiesKHR = driver.GetInstanceFunction<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(instance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
     m_getPhysicalDeviceSurfaceFormatsKHR = driver.GetInstanceFunction<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>(instance, "vkGetPhysicalDeviceSurfaceFormatsKHR");
     m_getPhysicalDeviceSurfacePresentModesKHR = driver.GetInstanceFunction<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>(instance, "vkGetPhysicalDeviceSurfacePresentModesKHR");
+    if (device->HasPresentWait()) {
+        // A missing entry point must degrade to "no pacing" instead of failing swapchain creation.
+        try {
+            m_waitForPresentKHR = device->GetDeviceFunction<PFN_vkWaitForPresentKHR>("vkWaitForPresentKHR");
+        } catch (...) {
+            m_waitForPresentKHR = nullptr;
+        }
+    }
+    __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG, "Present wait: %s",
+                        m_waitForPresentKHR ? "enabled" : "disabled");
 
     try {
         m_uploader = std::make_unique<Uploader>(device, buffer);
@@ -137,6 +147,7 @@ ZenithVK::Graphics::SwapchainDetails ZenithVK::Graphics::Swapchain::selectDetail
     }
 
     SwapchainDetails details{};
+    details.windowExtent = windowExtent;
     configureOrientation(details, caps, windowExtent);
     const auto preferred = std::ranges::find_if(formats, [](const VkSurfaceFormatKHR& format) {
         return format.format == VK_FORMAT_B8G8R8A8_SRGB && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
@@ -324,18 +335,38 @@ VkResult ZenithVK::Graphics::Swapchain::acquireNextImage(VkSemaphore imageAvaila
                                  VK_NULL_HANDLE, &imageIndex);
 }
 
-VkResult ZenithVK::Graphics::Swapchain::queuePresent(VkSemaphore renderFinished, u32 imageIndex, VkFence retirementFence) {
+VkResult ZenithVK::Graphics::Swapchain::queuePresent(VkSemaphore renderFinished, u32 imageIndex, VkFence retirementFence,
+                                                     u64* presentId) {
     VkSwapchainPresentFenceInfoKHR fences{};
     fences.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR;
     fences.swapchainCount = 1;
     fences.pFences = &retirementFence;
+    // Present ids are chained only when present wait was negotiated. They feed optional pacing and
+    // presentation measurements; the WSI binary semaphores remain the only ordering mechanism.
+    VkPresentIdKHR ids{};
+    const u64 id = (m_waitForPresentKHR != nullptr && presentId != nullptr) ? ++m_presentId : 0;
+    ids.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
+    ids.swapchainCount = 1;
+    ids.pPresentIds = &id;
     VkPresentInfoKHR info{};
     info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-    info.pNext = retirementFence ? &fences : nullptr;
+    if (id != 0) {
+        ids.pNext = retirementFence != VK_NULL_HANDLE ? &fences : nullptr;
+        info.pNext = &ids;
+    } else if (retirementFence != VK_NULL_HANDLE) {
+        info.pNext = &fences;
+    }
     info.waitSemaphoreCount = 1;
     info.pWaitSemaphores = &renderFinished;
     info.swapchainCount = 1;
     info.pSwapchains = &m_vulkanSwapChain;
     info.pImageIndices = &imageIndex;
-    return m_queuePresentKHR(std::get<1>(m_vulkanDevice->GetQueues()), &info);
+    const VkResult result = m_queuePresentKHR(std::get<1>(m_vulkanDevice->GetQueues()), &info);
+    if (id != 0) *presentId = id;
+    return result;
+}
+
+VkResult ZenithVK::Graphics::Swapchain::waitForPresent(u64 presentId, u64 timeoutNs) const {
+    if (m_waitForPresentKHR == nullptr) return VK_ERROR_EXTENSION_NOT_PRESENT;
+    return m_waitForPresentKHR(m_vulkanDevice->GetDevice(), m_vulkanSwapChain, presentId, timeoutNs);
 }

@@ -3,10 +3,13 @@
 #include "core/engine.h"
 
 #include "graphics/pipelines/shader.h"
-#include "graphics/renderer_config.h"
+#include "graphics/engine_config.h"
+#include "graphics/synchronization/retirement_queue.h"
 
 #include <atomic>
+#include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -26,6 +29,11 @@ namespace ZenithVK::Graphics {
     class MeshManager;
     class Camera;
     class CommandEncoder;
+    class UniformBuffer;
+    class BufferArena;
+    class TransformArena;
+    class CameraInput;
+    class CameraController;
 
     template<typename T>
     class ComponentManager;
@@ -35,7 +43,9 @@ namespace ZenithVK::Graphics {
     class Scene {
     public:
         Scene(Pipeline* pipeline, DescriptorSet* sets, Swapchain* swapchain, Device* device,
-              CommandBuffer* commandBuffer, const std::string& assetDirectory, const RendererConfig& config);
+              CommandBuffer* commandBuffer, const std::string& assetDirectory, const EngineConfig& config,
+              SceneId sceneId = SceneId::Scene1,
+              CameraInput* cameraInput = nullptr);
         ~Scene();
 
         Scene(const Scene&) = delete;
@@ -70,6 +80,21 @@ namespace ZenithVK::Graphics {
             return m_framesInFlight;
         }
 
+        /// Effective pacing target: zero when pacing is off or present wait is unavailable.
+        [[nodiscard]] u32 GetMaxPresentsInFlight() const noexcept {
+            return m_maxPresentsInFlight;
+        }
+
+        /// Device-local arena that backs every mesh of this scene generation.
+        [[nodiscard]] BufferArena& GetMeshArena() const noexcept {
+            return *m_meshArena;
+        }
+
+        /// Frame interval published by the renderer; only the opt-in stress animation reads it.
+        void SetFrameDeltaTime(float deltaTime) noexcept {
+            m_frameDeltaTime = deltaTime;
+        }
+
     private:
         struct PresentFence {
             VkFence handle = VK_NULL_HANDLE;
@@ -83,6 +108,12 @@ namespace ZenithVK::Graphics {
         Camera* cameraFor(EntityID id);
         void waitForDraws();
         void invalidateEntityDraws();
+        // Frees a detached object's resources only after the frame slots that may read them retire.
+        void releaseDeferred(std::unique_ptr<Renderable> removed);
+        // Opt-in churn stress: creates and retires meshes while frames are in flight.
+        void churnStressMeshes();
+        // Opt-in stress layout: automatic framing of the cube grid. The camera itself is scene-wide.
+        void buildStressLayout();
         VkResult abortAcquiredFrame(VkResult result, const char* operation, u32 imageIndex,
                                     const std::atomic<bool>& running);
         bool retirePresentFence(PresentFence& present) noexcept;
@@ -112,6 +143,46 @@ namespace ZenithVK::Graphics {
         VkFence m_acquireDrainFence = VK_NULL_HANDLE;
         std::vector<std::optional<u32>> m_submittedImages;
 
+        // Optional pacing: ids of presents the presentation engine has not retired yet. Empty when
+        // pacing is disabled, which is the default and costs no work in the frame loop.
+        u32 m_maxPresentsInFlight = 0;
+        std::deque<u64> m_outstandingPresents;
+        bool m_presentWaitFailureLogged = false;
+
+        // Opt-in stress scene counter: only advances when stress draws are configured, so the normal
+        // path costs nothing.
+        u32 m_stressFrame = 0;
+        bool m_stressLogged = false;
+
+        // Stress scene: one shared unit cube on a centered XY grid (Z is up). The camera is the scene-wide
+        // free-fly controller and is independent of this harness.
+        bool m_stressLayoutReady = false;
+        glm::ivec3 m_stressGrid{1, 1, 1};
+        float m_stressSpacing = 1.4f;
+        float m_stressRadius = 1.0f;
+        float m_stressTime = 0.0f;
+        float m_frameDeltaTime = 0.0f;
+        // Retirement work drained by completeSubmission; consumed by the benchmark prepare split.
+        double m_retireMs = 0.0;
+        // Last structural result, reused while the recording cache stays valid.
+        u32 m_cachedObjects = 0;
+        u32 m_cachedInstances = 0;
+        u32 m_cachedDraws = 0;
+        u32 m_cachedGroups = 0;
+        u32 m_cachedDescriptorBinds = 0;
+        u32 m_cachedBufferBinds = 0;
+
+        // Opt-in churn stress: meshes kept alive for a few frames, then released through the
+        // retirement queue. Empty in the default configuration.
+        struct ChurnMesh {
+            std::unique_ptr<MeshManager> mesh;
+            u32 age = 0;
+        };
+        std::vector<ChurnMesh> m_churnMeshes;
+        u32 m_churnCreated = 0;
+        u32 m_churnRetired = 0;
+        bool m_churnLogged = false;
+
         // current frame in process
         size_t m_currentFrame = 0;
 
@@ -122,7 +193,31 @@ namespace ZenithVK::Graphics {
         std::string m_assetDirectory;
 
         // renderer preferences used when the scene creates samplers for entities
-        RendererConfig m_config;
+        EngineConfig m_config;
+        SceneId m_sceneId = SceneId::Scene1;
+        // Stress preset, kept independently so it survives while Scene 1 is active.
+        StressSceneConfig m_stressConfig;
+        // Virtual joystick state; null when the scene is built without one. The controller consumes it
+        // once per frame, so neither the demo nor the stress scene owns the input policy.
+        CameraInput* m_cameraInput = nullptr;
+        // Free-fly camera shared by the demo and the stress scene. The stress harness only frames it.
+        std::unique_ptr<CameraController> m_cameraController;
+
+        // Shared per-image resources. Declared before the component managers so the arena outlives
+        // every MeshManager and the camera buffer outlives the descriptor sets that reference it.
+        std::unique_ptr<UniformBuffer> m_cameraBuffer;
+        std::unique_ptr<BufferArena> m_meshArena;
+        // Declared after the arena so its destructor returns the slices before the arena dies.
+        std::unique_ptr<MeshManager> m_stressMesh;
+        // One matrix per stress object, filled in the animation loop and written to the arena in a single
+        // contiguous run. Allocated once when the stress scene is configured.
+        std::vector<glm::mat4> m_stressMatrices;
+        std::unique_ptr<TransformArena> m_transformArena;
+
+        // Resources replaced while the GPU may still read them; drained by completeSubmission.
+        RetirementQueue m_retirements;
+        std::vector<VkDescriptorSet> m_cameraSets;
+        std::vector<VkDescriptorSet> m_transformSets;
 
         // components
         std::unique_ptr<ComponentManager<Transform>> m_transforms;

@@ -5,7 +5,7 @@
 #include "core/log.h"
 
 ZenithVK::Core::Engine::Engine(ANativeWindow* androidWindow, const std::string& assetDirectory,
-                               const Graphics::RendererConfig& config) {
+                               const Graphics::EngineConfig& config) {
     m_applicationInstance = std::make_unique<Application>(androidWindow, assetDirectory, config);
 }
 
@@ -14,7 +14,17 @@ void ZenithVK::Core::Engine::run() {
     m_applicationInstance->onMainLoop();
 }
 
-ZenithVK::Core::Engine::~Engine() {
+void ZenithVK::Core::Engine::onSticks(float leftX, float leftY, float rightX, float rightY) {
+    m_applicationInstance->onSticks(leftX, leftY, rightX, rightY);
+}
+
+void ZenithVK::Core::Engine::resetSticks() {
+    m_applicationInstance->resetSticks();
+}
+
+void ZenithVK::Core::Engine::requestScene(u32 sceneId) {
+    m_applicationInstance->requestScene(sceneId);
+}ZenithVK::Core::Engine::~Engine() {
     // here cleanup engine resources
     m_applicationInstance->onCleanup();
 }

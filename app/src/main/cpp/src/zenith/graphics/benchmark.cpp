@@ -87,6 +87,31 @@ namespace ZenithVK::Graphics::Benchmark {
         double g_capabilityCheckSum = 0.0;
         double g_capabilityCheckMax = 0.0;
         u32 g_capabilityChecks = 0;
+        double g_capabilityQuerySum = 0.0;
+        double g_capabilityQueryMax = 0.0;
+        u32 g_capabilityQueries = 0;
+
+        // Preparation split. Means are per report window; the counters are summed.
+        Distribution g_prepRetireSamples;
+        Distribution g_prepChurnSamples;
+        Distribution g_prepCollectSamples;
+        Distribution g_prepGroupSamples;
+        Distribution g_prepAnimateSamples;
+        Distribution g_prepUploadSubmitSamples;
+        Distribution g_prepUploadWaitSamples;
+        Distribution g_prepArenaSamples;
+        Distribution g_prepTransformSamples;
+        Distribution g_prepRecordSamples;
+        u32 g_prepObjects = 0;
+        u32 g_prepInstances = 0;
+        u32 g_prepGroups = 0;
+        u32 g_prepDescriptorBinds = 0;
+        u32 g_prepBufferBinds = 0;
+        u32 g_prepDraws = 0;
+        u32 g_prepRecordings = 0;
+        u32 g_prepUploads = 0;
+        u32 g_prepChurnCreated = 0;
+        u32 g_prepChurnRetired = 0;
 
         double elapsed(Phase from, Phase to) {
             const auto first = static_cast<size_t>(from);
@@ -97,9 +122,11 @@ namespace ZenithVK::Graphics::Benchmark {
 
         void logEnvironment() {
             __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
-                                "BENCHMARK state display=%ux%u image=%ux%u preTransform=%#x images=%u "
+                                "BENCHMARK state scene=%u display=%ux%u image=%ux%u preTransform=%#x images=%u "
                                 "presentMode=%d requestedPresent=%d samples=%u requestedMaxSamples=%u "
-                                "requestedImages=%u sampleShading=%d framesInFlight=%u validation=%d gpuTiming=%d",
+                                "requestedImages=%u sampleShading=%d framesInFlight=%u "
+                                "stressObjects=%u stressDynamic=%d stressChurn=%d validation=%d gpuTiming=%d",
+                                static_cast<unsigned>(g_environment.scene),
                                 static_cast<unsigned>(g_environment.displayWidth),
                                 static_cast<unsigned>(g_environment.displayHeight),
                                 static_cast<unsigned>(g_environment.imageWidth),
@@ -113,6 +140,9 @@ namespace ZenithVK::Graphics::Benchmark {
                                 static_cast<unsigned>(g_environment.requestedImages),
                                 g_environment.sampleShading ? 1 : 0,
                                 static_cast<unsigned>(g_environment.framesInFlight),
+                                static_cast<unsigned>(g_environment.stressObjects),
+                                g_environment.stressDynamic ? 1 : 0,
+                                g_environment.stressChurn ? 1 : 0,
                                 ZENITHVK_ENABLE_VULKAN_VALIDATION ? 1 : 0,
                                 ZENITHVK_GPU_TIMING ? 1 : 0);
         }
@@ -131,6 +161,29 @@ namespace ZenithVK::Graphics::Benchmark {
             g_capabilityCheckSum = 0.0;
             g_capabilityCheckMax = 0.0;
             g_capabilityChecks = 0;
+            g_capabilityQuerySum = 0.0;
+            g_capabilityQueryMax = 0.0;
+            g_capabilityQueries = 0;
+            g_prepRetireSamples.values.clear();
+            g_prepChurnSamples.values.clear();
+            g_prepCollectSamples.values.clear();
+            g_prepGroupSamples.values.clear();
+            g_prepAnimateSamples.values.clear();
+            g_prepUploadSubmitSamples.values.clear();
+            g_prepUploadWaitSamples.values.clear();
+            g_prepArenaSamples.values.clear();
+            g_prepTransformSamples.values.clear();
+            g_prepRecordSamples.values.clear();
+            g_prepObjects = 0;
+            g_prepInstances = 0;
+            g_prepGroups = 0;
+            g_prepDescriptorBinds = 0;
+            g_prepBufferBinds = 0;
+            g_prepDraws = 0;
+            g_prepRecordings = 0;
+            g_prepUploads = 0;
+            g_prepChurnCreated = 0;
+            g_prepChurnRetired = 0;
             g_windowFrames = 0;
             g_skipped = 0;
         }
@@ -145,6 +198,8 @@ namespace ZenithVK::Graphics::Benchmark {
             g_gpuSamples.describe(gpu, sizeof(gpu));
             const double capabilityMean = g_capabilityChecks
                     ? g_capabilityCheckSum / static_cast<double>(g_capabilityChecks) : 0.0;
+            const double capabilityQueryMean = g_capabilityQueries
+                    ? g_capabilityQuerySum / static_cast<double>(g_capabilityQueries) : 0.0;
             __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
                                 "BENCHMARK interval n=%u %s skipped=%u ms",
                                 static_cast<unsigned>(g_intervalSamples.values.size()), interval,
@@ -154,12 +209,45 @@ namespace ZenithVK::Graphics::Benchmark {
             __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
                                 "BENCHMARK phases mean_ms fence=%.3f acquire=%.3f image=%.3f present=%.3f "
                                 "prepare=%.3f submit=%.3f presentCall=%.3f presentCallP99=%.3f other=%.3f "
-                                "wsiCheck=%.3f wsiMax=%.3f wsiCount=%u",
+                                "wsiCheck=%.3f wsiMax=%.3f wsiCount=%u wsiQuery=%.3f wsiQueryMax=%.3f "
+                                "wsiQueryCount=%u",
                                 g_fenceSamples.mean(), g_acquireSamples.mean(), g_imageSamples.mean(),
                                 g_presentSamples.mean(), g_prepareSamples.mean(), g_submitSamples.mean(),
                                 g_presentCallSamples.mean(), g_presentCallSamples.at(0.99),
                                 g_otherSamples.mean(), capabilityMean, g_capabilityCheckMax,
-                                static_cast<unsigned>(g_capabilityChecks));
+                                static_cast<unsigned>(g_capabilityChecks), capabilityQueryMean,
+                                g_capabilityQueryMax, static_cast<unsigned>(g_capabilityQueries));
+            // `record` is inclusive when a recording happened, so its internal phases are not
+            // subtracted again. On a cache hit there is no recording and the surviving per-object work
+            // (animation, collection, arena writes) is charged directly.
+            const double recordedSpan = g_prepRecordSamples.mean();
+            const double objectSpan = recordedSpan > 0.0
+                    ? recordedSpan
+                    : g_prepAnimateSamples.mean() + g_prepCollectSamples.mean() +
+                      g_prepTransformSamples.mean();
+            const double prepareResidual = g_prepareSamples.mean() -
+                    (g_prepRetireSamples.mean() + g_prepChurnSamples.mean() +
+                     g_prepUploadSubmitSamples.mean() + g_prepUploadWaitSamples.mean() +
+                     g_prepArenaSamples.mean() + objectSpan);
+            __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
+                                "BENCHMARK prepare residual=%.3f retire=%.3f churn=%.3f collect=%.3f group=%.3f "
+                                "uploadSubmit=%.3f uploadWait=%.3f arena=%.3f animate=%.3f transform=%.3f "
+                                "record=%.3f objects=%u instances=%u draws=%u "
+                                "groups=%u descriptorBinds=%u bufferBinds=%u recordings=%u uploads=%u "
+                                "churnCreated=%u churnRetired=%u",
+                                prepareResidual, g_prepRetireSamples.mean(), g_prepChurnSamples.mean(),
+                                g_prepCollectSamples.mean(), g_prepGroupSamples.mean(),
+                                g_prepUploadSubmitSamples.mean(), g_prepUploadWaitSamples.mean(),
+                                g_prepArenaSamples.mean(), g_prepAnimateSamples.mean(),
+                                g_prepTransformSamples.mean(),
+                                g_prepRecordSamples.mean(), static_cast<unsigned>(g_prepObjects),
+                                static_cast<unsigned>(g_prepInstances), static_cast<unsigned>(g_prepDraws),
+                                static_cast<unsigned>(g_prepGroups),
+                                static_cast<unsigned>(g_prepDescriptorBinds),
+                                static_cast<unsigned>(g_prepBufferBinds),
+                                static_cast<unsigned>(g_prepRecordings), static_cast<unsigned>(g_prepUploads),
+                                static_cast<unsigned>(g_prepChurnCreated),
+                                static_cast<unsigned>(g_prepChurnRetired));
             __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG, "BENCHMARK gpu n=%u %s ms",
                                 static_cast<unsigned>(g_gpuSamples.values.size()), gpu);
             resetWindow();
@@ -234,11 +322,39 @@ namespace ZenithVK::Graphics::Benchmark {
         g_gpuSamples.add(milliseconds);
     }
 
-    void AddCapabilityCheck(double milliseconds) noexcept {
+    void AddPrepareSample(const PrepareSample& sample) noexcept {
+        if (g_warmup > 0) return;
+        g_prepRetireSamples.add(sample.retireMs);
+        g_prepChurnSamples.add(sample.churnMs);
+        g_prepUploadSubmitSamples.add(sample.uploadSubmitMs);
+        g_prepUploadWaitSamples.add(sample.uploadWaitMs);
+        g_prepArenaSamples.add(sample.arenaMs);
+        g_prepTransformSamples.add(sample.transformMs);
+        g_prepRecordSamples.add(sample.recordMs);
+        g_prepObjects += sample.objects;
+        g_prepInstances += sample.instances;
+        g_prepGroups += sample.groups;
+        g_prepDescriptorBinds += sample.descriptorBinds;
+        g_prepBufferBinds += sample.bufferBinds;
+        g_prepDraws += sample.draws;
+        g_prepRecordings += sample.recordings;
+        g_prepUploads += sample.uploads;
+        g_prepChurnCreated += sample.churnCreated;
+        g_prepChurnRetired += sample.churnRetired;
+    }
+
+    void AddCapabilityCheck(double milliseconds, bool fullQuery) noexcept {
         if (g_warmup > 0) return;
         g_capabilityCheckSum += milliseconds;
         g_capabilityCheckMax = std::max(g_capabilityCheckMax, milliseconds);
         ++g_capabilityChecks;
+        // The extent gate is the cheap check; the driver capability query is the expensive one. Keeping
+        // them apart prevents a historical query stall from being attributed to the gated path.
+        if (fullQuery) {
+            g_capabilityQuerySum += milliseconds;
+            g_capabilityQueryMax = std::max(g_capabilityQueryMax, milliseconds);
+            ++g_capabilityQueries;
+        }
     }
 }
 
