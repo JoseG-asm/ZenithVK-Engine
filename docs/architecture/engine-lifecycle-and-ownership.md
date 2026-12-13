@@ -32,20 +32,20 @@ void ZenithVK::Core::Application::onCleanup() {
 
 ### Initialization
 
-[`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L57-L61) only stores the borrowed window, the asset directory, and a stopped state. [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L57-L61) sets the running flag and launches a `std::thread` that performs initialization, the frame loop, and teardown in sequence. [`Renderer::initialize`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L63-L68) constructs the instance, surface, physical device, and logical device, then calls `createSwapchainResources()`. Follow the dependency order:
+[`Renderer::Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L60-L64) only stores the borrowed window, the asset directory, and a stopped state. [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L60-L64) sets the running flag and launches a `std::thread` that performs initialization, the frame loop, and teardown in sequence. [`Renderer::initialize`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L73-L86) constructs the instance, surface, physical device, and logical device, then calls `createSwapchainResources()`. Follow the dependency order:
 
 | Step | What the code does | Why it is needed at that point |
 | --- | --- | --- |
 | 1. Instance and surface | Creates `Instance` with the native Debug opt-in flag and constructs `Android::Surface` from the borrowed window. | A Vulkan instance gives scope to physical-device queries and creates the WSI surface backed by the existing window. The [optional validation configuration](#build-time-diagnostics) is selected before creating the instance. |
 | 2. Physical device | Enumerates candidates and selects the first one that has `VK_KHR_swapchain`, a graphics queue, a present-capable queue, and non-empty surface format and present-mode lists. It copies the supported sample-rate-shading and sampler-anisotropy features, records the graphics family's timestamp bits, and optionally enables swapchain maintenance1. | Presentation support is queried against the actual surface. A candidate that cannot present is skipped rather than selected optimistically. |
 | 3. Logical device and queues | Creates `Device`, which deduplicates the graphics and present family indices, requests one queue per distinct family, enables only the supported features in the selected feature set, and appends the enabled device extensions. | Queue and feature selection must match what the candidate reported. If optional present fences fail to enable, device creation retries with the required swapchain extension only. |
-| 4. Command wrapper and pool | Constructs `CommandBuffer`, which creates its `CommandPool` and the fence used for one-shot uploads. | Uploads drain through one batched one-shot submit per flush, and the pool must precede per-image primary recordings. |
+| 4. Command wrapper and pool | Constructs `CommandBuffer`, which creates its `CommandPool` and the fence used for one-shot uploads. | Uploads share one staging arena and are submitted once per flush; a timeline semaphore retires the batch without a host wait, and the pool must precede per-image primary recordings. |
 | 5. Swapchain and render targets | Passes the current swapchain handle as `oldSwapchain` when recreating and constructs `Swapchain` with the native window extent. `Swapchain` creates images and views, then `Msaa`, `DepthBuffer`, `Renderpass`, and `Framebuffer`. | The actual image count, image extent, format, sample count, render pass, and views are inputs to later allocations and graphics state. See [Render Targets](render-targets-and-pipeline.md). |
 | 6. Per-image command buffers | Calls `createCommandBuffers()` using the established image count. | The actual `N` fixes the number of primary command buffers and timestamp query pairs. |
 | 7. Descriptor layouts and pipeline | Creates `DescriptorSet`, including its layouts and pool, then creates `Pipeline`, loading the two packaged shader modules and forming a pipeline layout. | The pipeline needs the descriptor layouts and compatible render pass; individual descriptor sets are allocated as draw resources are constructed. |
 | 8. Scene, renderable, and commit | Constructs `Scene` with its slot and image synchronization, constructs one `Renderable`, adds it under `"cube"`, and commits the new generation in dependency order. | A renderable allocates its own camera/transform UBOs, set handles, texture set, mesh, and secondaries. The commit order releases the previous scene first, then the pipeline and descriptor owners it borrowed. |
 
-Source: [renderer.cpp, construction and commit order](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L84-L135).
+Source: [renderer.cpp, construction and commit order](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L100-L158).
 
 ```cpp
 auto commandBuffers = std::make_unique<Graphics::CommandBuffer>(m_vulkanDeviceInstance.get());
@@ -116,6 +116,28 @@ sequenceDiagram
 
 For example, with graphics family `0` and present family `1`, graphics commands and uploads use a pool for family `0`. The present wrapper uses queue `0` **of family `1`**. A family index identifies a set of supported operations; a queue index selects an enabled queue within that family. The different indices do not predict how much work will overlap on the hardware.
 
+### Configuration ownership
+
+[`EngineConfig`](../../app/src/main/cpp/src/zenith/graphics/engine_config.h) is the only object the developer hands to `Engine`. It aggregates four blocks with different lifetimes:
+
+| Block | Scope | Owners and consumers |
+| --- | --- | --- |
+| `renderer` (`RendererConfig`) | global | `Renderer` validates it and forwards `Requested` to `Swapchain`, `Msaa`, `Pipeline`, `Sampler2D` and `Scene` frame slots. It never contains scene parameters. |
+| `camera` (`CameraConfig`) | global | `Scene` builds the one `CameraController` from it; near, far, field of view, speeds and joystick response stay identical across scene switches. |
+| `stressScene` (`StressSceneConfig`) | scene preset | Read only when the active scene is `SceneId::Stress`. The preset survives while `Scene 1` is active, so switching back needs no reconfiguration. |
+| `scene1` (`Scene1Config`) | scene preset | Empty today; it exists so Scene 1 parameters have a stable home without inventing knobs. |
+
+`initialScene` selects the generation built at startup. Scene identity is stable (`Scene1 = 0`, `Stress = 1`) and travels to the JNI boundary, the benchmark state and the logs. `SceneManager` only stores the pending request and the active id: it never mutates the configuration, so a switch cannot change global renderer or camera settings.
+
+`CameraController::frameSphere` positions the camera for the stress grid but leaves the projection alone. The near plane comes from `CameraConfig`, which is why flying close to a large lattice no longer clips: deriving it from the orbit distance produced near planes of tens of units.
+### Vulkan validation diagnostics
+
+Validation is a build-time decision. `app/build.gradle.kts` reads `zenithvkVulkanValidation` and forwards `-DZENITHVK_ENABLE_VULKAN_VALIDATION=ON/OFF`; the release variant always forces `OFF`, the debug variant follows the property. `Instance` logs the decisive values before creating the instance:
+
+- `Vulkan validation: buildFlag=... requested=... layerAvailable=...` — `buildFlag` is the compiled `ZENITHVK_ENABLE_VULKAN_VALIDATION`, `requested` the constructor argument and `layerAvailable` what `vkEnumerateInstanceLayerProperties` reports. A `buildFlag=0` means the binary was compiled without validation (release, or a debug build configured while the property was false); `buildFlag=1` with `layerAvailable=0` means the loader did not find `VK_LAYER_KHRONOS_validation` (for 64-bit devices the layer is packaged at `app/src/main/jniLibs/arm64-v8a/libVkLayer_khronos_validation.so`).
+- `Vulkan validation effective: enabled=... layer=... sync=... debugMessenger=...` — the final state, including which extension carried the synchronization validation setting and whether the debug messenger was installed.
+
+`BENCHMARK state ... validation=` still reports the compiled flag, not the effective instance state; use the two lines above to tell a build without validation from a layer that failed to load.
 ### Renderer configuration
 
 [`RendererConfig`](../../app/src/main/cpp/src/zenith/graphics/renderer_config.h#L24-L112) holds every renderer preference. It is a plain structure, not a global: [`Engine`](../../app/src/main/cpp/src/zenith/core/engine.h#L76-L86) accepts an optional instance during initialization (default-constructed means the defaults below), [`Application`](../../app/src/main/cpp/src/zenith/core/application.h#L20-L35) copies it, and [`Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.h#L29-L32) validates it and forwards the `Requested` values to the subsystems that negotiate capabilities: `Swapchain` (present mode and image count), `Msaa` (coverage samples), `Pipeline` (sample shading), `Sampler2D` (anisotropic filtering) and `Scene` (frame slots). The renderer stores the values the device granted in `RendererConfig::Negotiated`, so requested and effective settings are distinct quantities. There is no runtime mutation: changing a preference recreates the engine.
@@ -129,8 +151,21 @@ For example, with graphics family `0` and present family `1`, graphics commands 
 | `requested.anisotropicFiltering` (`true`) | Enables anisotropic filtering when the device enabled `samplerAnisotropy` and its `maxSamplerAnisotropy` is greater than one. |
 | `requested.maxAnisotropy` (`0.0`) | Requested level; `0` selects the device maximum. The sampler clamps the value to the device limit. |
 | `requested.maxFramesInFlight` (`2`) | Frame slots, each owning one graphics fence and one acquire semaphore. Values are clamped to the swapchain image count because the presentation engine cannot feed more slots than images, and the effective count is logged as `Frame slots: requested=... effective=... images=...`. Frame slots are independent of swapchain images and of the presentation queue depth. |
+| `requested.maxPresentsInFlight` (`0`) | Optional pacing: caps how many presents may be outstanding. Requires `VK_KHR_present_id` and `VK_KHR_present_wait`; without them the effective value is `0`. `0` never waits and issues no Vulkan call, which is the default. The effective value is logged as `Present pacing: requested=... effective=... presentWait=...`. Pacing lowers queueing latency and variance; it does not raise submission throughput. |
+| `requested.stressObjects` (`0`) | Opt-in attribution scene: that many one-unit cubes on a centered horizontal grid in the XY plane (Z is up) with 2.0 units between centers and identical orientation; the spacing exceeds the cube diagonal so rotating cubes never interpenetrate. The cubes share one indexed mesh and the statue texture and use independent transform slots. While non-zero the demo quad is not drawn; the shared free-fly camera frames the lattice once and then navigates it like any other scene. `0` keeps the demo. |
+| `requested.stressDynamic` (`false`) | Animates the stress draws every frame, exercising the transform write path without re-recording. |
+| `requested.stressChurn` (`false`) | Opt-in churn scene: small indexed and non-indexed quads are created and retired while frames are in flight, exercising uploads during rendering, arena slice reuse and deferred destruction. They stand upright in a separate row beyond the +Y edge of the grid. The non-indexed path expands the quad into six vertices because a draw consumes whole triangles. |
+| `requested.cameraMoveSpeed` (`4.0`) | Free-fly movement speed in world units per second at full stick deflection, integrated from the frame delta time. || `requested.cameraLookSpeed` (`1.6`) | Yaw and pitch rate in radians per second at full stick deflection. |
+| `requested.joystickDeadzone` (`0.15`) | Radial stick magnitude ignored before the response starts; valid range is [0, 0.95). |
+| `requested.joystickSensitivity` (`1.0`) | Multiplier applied to the post-deadzone stick response for both sticks. The right stick is right-positive: pushing it right decreases the counter-clockwise yaw, which turns the view right. |
 
-Initialization logs the whole negotiation: [`Renderer::createSwapchainResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L117-L129) prints one `Renderer config requested: ... || negotiated: ...` line, and the subsystems print their own evidence (`WSI ... requestedPresent=`, `MSAA requestedLimit=... negotiatedSamples=...`, `GPU=... sampleShading=...`, `Sampler requestedAnisotropy=...`, `Frame slots: requested=... effective=...`). Those lines identify the configuration behind a capture and are the first values to record when comparing devices.
+Initialization logs the whole negotiation: [`Renderer::createSwapchainResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L136-L150) prints one `Renderer config requested: ... || negotiated: ...` line, and the subsystems print their own evidence (`WSI ... requestedPresent=`, `MSAA requestedLimit=... negotiatedSamples=...`, `GPU=... sampleShading=...`, `Sampler requestedAnisotropy=...`, `Frame slots: requested=... effective=...`, `Present pacing: requested=... effective=...`). Those lines identify the configuration behind a capture and are the first values to record when comparing devices.
+
+Optional device features never gate a rendering preference; they only change how work is scheduled or diagnosed. `PhysicalDevice::selectCandidate` negotiates timeline semaphores (Vulkan 1.2 core or `VK_KHR_timeline_semaphore`), `synchronization2` (Vulkan 1.3 core or `VK_KHR_synchronization2`), `VK_KHR_present_id` with `VK_KHR_present_wait`, and `VK_EXT_memory_budget`, and prints one `Optional feature <name>: <reason>` line per feature so a disabled feature explains itself instead of being indistinguishable from a driver that never advertised it. `Device::createLogicalDevice` prints `Optional features: timelineSemaphores=... presentWait=... memoryBudget=... synchronization2=...`, and if a device creation retry drops the optional feature chain it prints `Device retry without optional features: timelineSemaphores and synchronization2 disabled`. When `VK_EXT_memory_budget` is present, `Memory budget heap[...]` reports heap usage versus budget at initialization and once per 600 frames.
+
+### Touch input
+
+The Android side owns presentation only. `ZenithBackendActivity` adds a `VirtualJoysticksView` over the `SurfaceView`; the view assigns each pointer to the left or right half of the screen and reports normalized offsets through `handleSticks` (and `handleSticksReset` when a pointer lifts, on cancel, on pause and on focus loss). The JNI entry calls `Engine::onSticks` -> `Application::onSticks` -> `Renderer::onSticks`, which normalizes the axes and stores them in [`CameraInput`](../../app/src/main/cpp/src/zenith/graphics/input/camera_input.h#L16-L53), a mutex-protected transport between the UI thread and the render thread. No camera policy lives in Kotlin: deadzone, sensitivity, speeds and pose live in [`CameraController`](../../app/src/main/cpp/src/zenith/graphics/camera/camera_controller.cpp#L14-L102), which the scene consumes once per frame and which is shared by the demo and the stress scene. [`RendererConfig`](../../app/src/main/cpp/src/zenith/graphics/renderer_config.h#L60-L70) exposes `cameraMoveSpeed`, `cameraLookSpeed`, `joystickDeadzone` and `joystickSensitivity`, so any scene can be navigated with the same controller and the harness stays independent of it.
 
 ### Build-time diagnostics
 
@@ -248,9 +283,9 @@ flowchart LR
 
 ### Teardown
 
-The normal surface callback resets `Engine`; its destructor calls `Application::onCleanup`, which resets `m_renderer`. [`Renderer::~Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L347-L351) stores the stop flag and joins the render thread. The thread itself calls `releaseResources` before setting the running flag to false. Frame fence and acquire calls request finite timeouts, but the flag does not cancel an in-progress Vulkan call. JNI releases its window only after the renderer has been destroyed.
+The normal surface callback resets `Engine`; its destructor calls `Application::onCleanup`, which resets `m_renderer`. [`Renderer::~Renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L405-L409) stores the stop flag and joins the render thread. The thread itself calls `releaseResources` before setting the running flag to false. Frame fence and acquire calls request finite timeouts, but the flag does not cancel an in-progress Vulkan call. JNI releases its window only after the renderer has been destroyed.
 
-Source: [renderer.cpp, `releaseResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L308-L345).
+Source: [renderer.cpp, `releaseResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L366-L403).
 
 ```cpp
 bool completionConfirmed = true;
@@ -282,7 +317,7 @@ m_vulkanInstance.reset();
 
 `Device::waitForSubmittedWork` retries `vkDeviceWaitIdle` every 50 ms for up to two seconds. A device-loss result counts as completion; any other persistent failure returns false. `Scene::waitForPresentation` retires every pending present fence with a two-second budget per fence; device loss counts as retirement. If either confirmation fails, the renderer intentionally leaks the generation rather than issuing destruction calls the GPU or WSI might still require. The process is about to lose the renderer, and the leak is bounded to that unprovable generation.
 
-[`Scene::~Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L144-L147) clears its live renderables before destroying the per-image and per-slot synchronization objects. Their secondary command buffers are released while the command pool exists. [`Swapchain::~Swapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L107-L114) resets framebuffers, render pass, depth, and MSAA in **that order**, then destroys its swapchain image views and the swapchain. Finally, destroying the device wrapper and surface wrapper releases the logical device and Android surface resources before the instance is reset.
+[`Scene::~Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L267-L294) clears its live renderables before destroying the per-image and per-slot synchronization objects. Their secondary command buffers are released while the command pool exists. [`Swapchain::~Swapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L107-L114) resets framebuffers, render pass, depth, and MSAA in **that order**, then destroys its swapchain image views and the swapchain. Finally, destroying the device wrapper and surface wrapper releases the logical device and Android surface resources before the instance is reset.
 
 ```mermaid
 sequenceDiagram

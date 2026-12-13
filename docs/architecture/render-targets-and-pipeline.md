@@ -8,7 +8,7 @@ The swapchain supplies the images Android can present. How the renderer writes t
 
 ### Swapchain selection and orientation
 
-[`Renderer::createSwapchainResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L84-L135) obtains the native window extent with `windowExtent()`, creates a `CommandBuffer`, and constructs `Swapchain` with the current swapchain handle as `oldSwapchain` when a generation already exists. [`Swapchain::createSwapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L182-L223) makes these decisions:
+[`Renderer::createSwapchainResources`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L100-L158) obtains the native window extent with `windowExtent()`, creates a `CommandBuffer`, and constructs `Swapchain` with the current swapchain handle as `oldSwapchain` when a generation already exists. [`Swapchain::createSwapchain`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L182-L223) makes these decisions:
 
 1. Query surface capabilities, formats, and present modes. Capabilities describe what the WSI can accept, including image count limits, extent limits, transforms, and composite alpha modes. Empty format or present-mode lists and a missing `VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT` are rejected.
 2. Prefer `VK_FORMAT_B8G8R8A8_SRGB` with `VK_COLOR_SPACE_SRGB_NONLINEAR_KHR`; otherwise choose `formats[0]`. An `UNDEFINED` format is replaced with `VK_FORMAT_B8G8R8A8_SRGB`. Prefer `VK_PRESENT_MODE_MAILBOX_KHR`; fall back to `VK_PRESENT_MODE_FIFO_KHR`. FIFO queues requests in order; mailbox allows an older pending request to be replaced by a newer one. Graphics submissions and displayed frames can therefore have different rates.
@@ -18,7 +18,7 @@ The swapchain supplies the images Android can present. How the renderer writes t
 6. Use concurrent sharing if the graphics and present queue families differ, otherwise exclusive sharing. Select the first supported composite alpha mode. Pass the chosen `preTransform` and the caller's `oldSwapchain`.
 7. Pass `extent` as `imageExtent`. Log the window, display, and image extents, transform, requested and actual image counts, format, and present mode so a device capture identifies the configuration that produced a given result.
 
-[`Swapchain::needsRecreation`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L172-L180) re-runs selection and compares format, color space, present mode, transform, both extents, requested image count, and composite alpha. [`Renderer::runFrames`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L203-L306) performs that check on `VK_ERROR_OUT_OF_DATE_KHR`, once after the first successful present, and every 30 frames only after the native window extent stops matching the recorded display extent. The driver queries are skipped while the extent is unchanged because each costs milliseconds. The one-shot check after the first present exists because the surface may report a provisional image-count range until a buffer has been queued; it re-derives the request exactly once, when the app is already presenting, instead of paying for the query every thirty frames.
+[`Swapchain::needsRecreation`](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L172-L180) re-runs selection and compares format, color space, present mode, transform, both extents, requested image count, and composite alpha. [`Renderer::runFrames`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L245-L364) performs that check on `VK_ERROR_OUT_OF_DATE_KHR`, once after the first successful present, and every 30 frames only after the native window extent stops matching the recorded display extent. The driver queries are skipped while the extent is unchanged because each costs milliseconds. The one-shot check after the first present exists because the surface may report a provisional image-count range until a buffer has been queued; it re-derives the request exactly once, when the app is already presenting, instead of paying for the query every thirty frames.
 
 Source: [swapchain.cpp, orientation and image extent](../../app/src/main/cpp/src/zenith/graphics/renderpass/swapchain.cpp#L20-L56).
 
@@ -66,7 +66,7 @@ for (const VkFormat format : DEPTH_FORMATS) {
 }
 ```
 
-[`DepthBuffer`](../../app/src/main/cpp/src/zenith/graphics/buffers/depthbuffer.cpp#L7-L14) creates a depth view with the selected format and the same sample count. The render pass declares `UNDEFINED` as the initial layout, so the one-shot transition that earlier revisions performed is gone: the subpass handles the layout transition for the depth attachment. These are separate attachments; MSAA determines how many samples they hold per pixel, while depth determines which covered samples may contribute.
+[`DepthBuffer`](../../app/src/main/cpp/src/zenith/graphics/buffers/depthbuffer.cpp#L7-L24) creates a depth view with the selected format and the same sample count. The attachment requests `TRANSIENT_ATTACHMENT` so the driver may keep it in lazily allocated tile memory, with a fallback to the plain depth usage when the format or driver rejects the combination; the render pass discards depth (`DONT_CARE`), so nothing reads it after the subpass. The render pass declares `UNDEFINED` as the initial layout, so the one-shot transition that earlier revisions performed is gone: the subpass handles the layout transition for the depth attachment. These are separate attachments; MSAA determines how many samples they hold per pixel, while depth determines which covered samples may contribute. Depth is not permanently forbidden from becoming sampleable: removing the transient usage and the lazily allocated preference is enough to support future depth-dependent effects.
 
 [`Renderpass::createRenderPass`](../../app/src/main/cpp/src/zenith/graphics/renderpass/renderpass.cpp#L21-L99) declares a single graphics subpass. Above 1× it uses three attachments:
 
@@ -133,7 +133,7 @@ The visibility of attachment `0` in a given framebuffer is the branch selector; 
 
 [`Pipeline::createGraphicsPipeline`](../../app/src/main/cpp/src/zenith/graphics/pipelines/pipeline.cpp#L39-L207) creates the pipeline layout from the camera, texture, and transform descriptor layouts, supplies a vertex and fragment module with `main` entry points, and assembles fixed state. The pipeline has:
 
-- One vertex binding (`sizeof(Vertex)` stride) and three attributes: position, color, and UV. The demo is a non-indexed **triangle strip** of four vertices. See [the GLSL interface](descriptors-and-shaders.md#the-shader-interface).
+- Binding 0 holds the mesh (`sizeof(Vertex)` stride, position/color/UV). Binding 1 is the instance transform: the image transform arena read as four `vec4` attributes at offsets 0, 16, 32 and 48 with `VK_VERTEX_INPUT_RATE_INSTANCE`, so a grouped draw advances one matrix per instance while a single-object draw binds the same buffer with `instanceCount = 1` and `firstInstance` = its slot. The input assembly is **`VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST`**: every mesh submits explicit triangles, indexed (four vertices plus six indices for the demo quad, 36 for the stress cube) or expanded to six vertices when non-indexed. A strip topology would reinterpret an index sequence as one continuous strip and connect faces of a closed mesh. See [the GLSL interface](descriptors-and-shaders.md#the-shader-interface).
 - Viewport and scissor equal to the stored image `extent`; no dynamic state. The viewport has positive width and height and depth range `[0, 1]`. The projection aspect uses `displayExtent`, not this image extent. See [projection and viewport mapping](transforms-and-camera.md#camera-projection-extent-and-pre-rotation) for the projection's Y sign flip and the pre-transform.
 - Fill rasterization, no culling, counter-clockwise front face, no blending, depth test and write enabled, and `VK_COMPARE_OP_LESS`. Depth is cleared to `1.0`; a closer depth can pass and replace it. There is no separate translucent or post-processing pass.
 - `rasterizationSamples` from `Msaa`. Sample shading is enabled only when `RendererConfig::requested.sampleShading` is set, the logical device enabled `sampleRateShading`, and the sample count is greater than 1×; the pipeline exposes the result as `IsSampleShadingEnabled()` and logs it next to the request. `minSampleShading = 1.0f`, no custom sample mask, and no alpha-to-coverage. MSAA describes multiple coverage/depth/color samples and the resolve; sample shading controls how often fragments are shaded within that coverage. The fragment shader simply samples a texture, so full sample shading is a quality choice measured later, not a requirement of the image.
@@ -142,7 +142,7 @@ The visibility of attachment `0` in a given framebuffer is the branch selector; 
 
 Follow one draw, assuming the resources and synchronization are valid:
 
-1. **Fetch, transform, and assemble.** The `vkCmdDraw` recorded by the encoder takes the mesh's vertex count (four for the demo), `instanceCount = 1`, and zero for `firstVertex` and `firstInstance`. The vertex shader transforms each position to clip space and passes through the UV. The strip forms triangles `(0, 1, 2)` and `(2, 1, 3)`, sharing an edge. Vulkan clips and applies the viewport; [the worked vertex example](transforms-and-camera.md#worked-vertex-example) calculates the coordinates for vertex 0.
+1. **Fetch, transform, and assemble.** The encoder binds the mesh's vertex slice with its byte offset and, for indexed meshes, the index slice with its own offset and 16- or 32-bit type. `vkCmdDrawIndexed` takes the index count, and `vkCmdDraw` takes the vertex count of a mesh that was already expanded into whole triangles; both use `instanceCount = 1`. The vertex shader transforms each position to clip space and passes through the UV. For the demo quad the six indices form triangles `(0, 1, 2)` and `(2, 1, 3)`, sharing an edge. Vulkan clips and applies the viewport; [the worked vertex example](transforms-and-camera.md#worked-vertex-example) calculates the coordinates for vertex 0.
 2. **Cover and shade.** Rasterization determines which samples of the framebuffer the triangles cover. The fragment shader uses the interpolated UV to [sample the texture](descriptors-and-shaders.md#texture-sampling). The depth test and write decide what contributes to the color attachment. Samples not overwritten by the draw retain the pass's white clear value.
 3. **Resolve (above 1×) and present.** Above 1×, the subpass resolves the multisampled color to attachment 2, then the render pass leaves the result in `PRESENT_SRC_KHR`. At 1×, the draw wrote attachment 0 directly and the pass ends it in `PRESENT_SRC_KHR`; there is no resolve. The present request selects that same `i` and waits on `renderFinished[i]`; see [the frame timeline](frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
 
@@ -150,7 +150,7 @@ Follow one draw, assuming the resources and synchronization are valid:
 flowchart LR
     Vertex["Interleaved Vertex data"]
     VS["Vertex shader: projection times view times model"]
-    Assemble["Triangle-strip primitives, clipping and viewport"]
+    Assemble["Triangle-list primitives, clipping and viewport"]
     Raster["Sample coverage and rasterization"]
     FS["Fragment shader: sample texture"]
     Depth["Depth attachment: LESS test and depth write"]
@@ -166,7 +166,7 @@ flowchart LR
     Depth -.->|"gates color contribution; tests may be early or late"| Color
 ```
 
-The diagram describes data flow, not a mandated ordering of early and late fragment tests. [`CommandEncoder::appendDraw`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L79-L90) binds the object's camera/transform sets and its texture set, and the vertex buffer before emitting the draw inside the scene's secondary. [Frame Lifecycle](frame-lifecycle-and-synchronization.md) follows the actual submit and present requests.
+The diagram describes data flow, not a mandated ordering of early and late fragment tests. [`CommandEncoder::appendDraw`](../../app/src/main/cpp/src/zenith/core/components/command_encoder.cpp#L85-L119) binds the object's camera/transform sets and its texture set, and the vertex buffer before emitting the draw inside the scene's secondary. [Frame Lifecycle](frame-lifecycle-and-synchronization.md) follows the actual submit and present requests.
 
 ## Vulkan Contract
 

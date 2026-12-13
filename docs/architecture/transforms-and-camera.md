@@ -45,7 +45,7 @@ flowchart LR
 
 ### Model transform
 
-[`Transform`](../../app/src/main/cpp/src/zenith/core/components/transform.h#L19-L76) starts with zero position and rotation and unit scale. `translate` and `rotate` add to their vectors; `scaleBy` multiplies scale components. Its `rotate` overload whose arguments are called `pitch`, `yaw`, and `roll` adds them to `rotation.x`, `.y`, and `.z`. There is no quaternion or hierarchy step in this code.
+[`Transform`](../../app/src/main/cpp/src/zenith/core/components/transform.h#L14-L34) starts with zero position and rotation and unit scale. `translate` and `rotate` add to their vectors; `scaleBy` multiplies scale components. Its `rotate` overload whose arguments are called `pitch`, `yaw`, and `roll` adds them to `rotation.x`, `.y`, and `.z`. There is no quaternion or hierarchy step in this code.
 
 Source: [transform.h, initialization of the model matrix](../../app/src/main/cpp/src/zenith/core/components/transform.h#L31-L46).
 
@@ -92,7 +92,7 @@ The rotation uses the model's Y axis, even though the camera uses world Z as its
 
 ### Camera view
 
-`Camera` owns the UBO storage. [`Renderable::updateUniforms`](../../app/src/main/cpp/src/zenith/core/components/renderable.cpp#L50-L53) passes camera position `(1, 2, 2)` to `UniformBuffer::updateCameraBuffer` for the acquired image during `Scene::prepareDraws`, immediately before the draw is appended. That function computes:
+`Scene` owns the camera UBO storage and publishes the demo camera position `(1, 2, 2)` for the acquired image during `Scene::prepareDraws`, immediately before the draw is appended. The five-argument overload receives the pose of the shared free-fly `CameraController`, which integrates the joystick state once per frame and is used by the demo and the stress scene alike. `UniformBuffer::updateCameraBuffer` computes:
 
 - eye: `e = (1, 2, 2)`;
 - target: `c = (0, 0, 0)`;
@@ -143,7 +143,7 @@ flowchart TD
 
 ### Camera projection, extent, and pre-rotation
 
-[`core/engine.h`](../../app/src/main/cpp/src/zenith/core/engine.h#L39-L43) configures GLM with `GLM_FORCE_RADIANS` and `GLM_FORCE_DEPTH_ZERO_TO_ONE`. Camera projection uses a **vertical** field of view of `45°` converted to radians, aspect `width / height` from `SwapchainDetails::displayExtent`, near `0.1`, and far `200`. It then flips the vertical scale with `ubo.proj[1][1] *= -1.0f`. GLM matrix indexing is column then row; `[1][1]` is the Y diagonal entry. With the pipeline's positive-height viewport, the flip maps positive view-space Y toward the top of the framebuffer.
+[`core/engine.h`](../../app/src/main/cpp/src/zenith/core/engine.h#L39-L43) configures GLM with `GLM_FORCE_RADIANS` and `GLM_FORCE_DEPTH_ZERO_TO_ONE`. Camera projection uses a **vertical** field of view of `45°` converted to radians, aspect `width / height` from `SwapchainDetails::displayExtent`, and a near/far pair. The default pose matches the original demo framing at `(1, 2, 2)` looking at the origin with near `0.1` and far `200`; when the stress harness frames the planar grid, `CameraController::frameSphere` widens both planes from the grid radius and the resulting distance so a 10 000 cube lattice stays inside the depth range. The projection then flips the vertical scale with `ubo.proj[1][1] *= -1.0f`. GLM matrix indexing is column then row; `[1][1]` is the Y diagonal entry. With the pipeline's positive-height viewport, the flip maps positive view-space Y toward the top of the framebuffer.
 
 The aspect comes from `displayExtent`, the surface extent in the current display orientation. It does **not** come from the identity-oriented image `extent`: [`configureOrientation`](render-targets-and-pipeline.md#swapchain-selection-and-orientation) swaps width and height for 90°/270° transforms, and the framebuffer and viewport cover exactly that image. The projection stays in display orientation; `clipTransform` then rotates the projected geometry into the image. For example, a landscape app on a device whose surface reports `ROTATE_90` can have a display extent of `2400 × 1080` and an image extent of `1080 × 2400`. The projection aspect is `2400 / 1080 = 2.222`, not `1080 / 2400 = 0.45`. Using the image ratio compresses the horizontal field of view and stretches geometry along the displayed long axis; the developer reported a stretched image on the first device run of this path, when the source still used the image ratio.
 
@@ -154,7 +154,7 @@ ubo.proj[1][1] *= -1.0f;
 ubo.proj = target.clipTransform * ubo.proj;
 ```
 
-Source: [shader.cpp, `UniformBuffer::updateCameraBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L88-L124).
+Source: [shader.cpp, `UniformBuffer::updateCameraBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L63-L111).
 
 `clipTransform` is a rotation about Z by the current transform's angle, with its X column negated for horizontally mirrored transforms. The resulting clip-space point is $C \cdot (\mathrm{Yflip} \cdot P) \cdot V \cdot M \cdot \mathbf p$. This is the pre-rotation step: the renderer keeps the swapchain image in the identity orientation declared by `preTransform` and rotates the geometry in clip space so composition places it upright in the surface. The projection aspect is a display-space quantity; `C` changes the orientation of the projected geometry, not its proportions.
 
@@ -197,7 +197,7 @@ This is the result for an identity model matrix. In the demo the animation callb
 
 ### Per-frame upload and animation
 
-After acquiring an image, waiting for its tracked graphics submission, and preparing the present fence, `Scene` invokes `onUpdate`. In [`Renderer::runFrames`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L213-L222), the callback borrows `"cube"` and uses:
+After acquiring an image, waiting for its tracked graphics submission, and preparing the present fence, `Scene` invokes `onUpdate`. In [`Renderer::runFrames`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L257-L270), the callback borrows `"cube"` and uses:
 
 $$
 \Delta\theta_y = \operatorname{radians}(45^\circ)\,\Delta t,
@@ -205,7 +205,7 @@ $$
 
 with `deltaTime` measured in seconds by the monotonic clock between callbacks, or from thread entry for the first callback. For a delta of `0.016 s`, the increment is `0.72°`, approximately `0.01257 rad`. This `45°/s` angular speed is independent of the camera's `45°` field of view.
 
-`Scene::prepareDraws` then publishes each object's uniforms for the acquired image through `Renderable::updateUniforms`. [`UniformBuffer::updateCameraBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L88-L124) computes `view`, `proj`, `clipTransform`, and the transform copy writes `Transform::getModelMatrix()` for that image before the draw is appended. Both updates cache their last inputs per image: the matrices and the copy are skipped when the eye, aspect, `clipTransform`, or model matrix are unchanged, so only the animated object writes each frame. Sets 0 and 2 refer to those ranges. The animation advances before the matrix calculation, and the coherent writes finish before the submission that consumes them, including the first draw for each image.
+`Scene::prepareDraws` then publishes the image's camera and each object's model matrix. [`UniformBuffer::updateCameraBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L63-L111) computes `view`, `proj`, and `clipTransform` once per image, and the scene's transform arena receives `Transform::getModelMatrix()` per draw before the draw is appended. Both updates cache their last inputs: the camera is skipped when the eye, target, aspect, near/far planes, or `clipTransform` are unchanged, and a transform slot is skipped when its matrix is byte-identical, so only animated objects write each frame. Set 0 selects the camera and set 2 the transform, with a dynamic offset per draw. The animation advances before the matrix calculation, and the coherent writes finish before the submission that consumes them, including the first draw for each image.
 
 ```mermaid
 flowchart LR
@@ -242,7 +242,7 @@ The split between model and camera matrices matches the separate descriptor sets
 
 ## Known Issues and Validation
 
-- The source correction for [audit finding 2](../TECHNICAL_AUDIT.md#2-ubo-writes-occur-after-the-submission-that-reads-them) can be checked by stopping in `Renderable::updateUniforms` on the first use of each image and inspecting the matrices before submit.
+- The source correction for [audit finding 2](../TECHNICAL_AUDIT.md#2-ubo-writes-occur-after-the-submission-that-reads-them) can be checked by stopping in `Scene::prepareDraws` on the first use of each image and inspecting the camera and arena slots before submit.
 - [Audit finding 8](../TECHNICAL_AUDIT.md#8-surface-setup-assumes-dimensions-and-transforms-that-may-not-apply) is addressed in source for aspect and pre-rotation. The first device run of the pre-rotation path produced stretched geometry; the projection was using the identity-oriented image extent for its aspect. The source now uses `displayExtent`, and device revalidation is pending. On a device that reports a non-identity `currentTransform`, compare the logged window/display/image extents, the composed image orientation, and the projection aspect against a known test extent. `VK_SUBOPTIMAL_KHR` can persist independently of this math; see [frame result handling](frame-lifecycle-and-synchronization.md#frame-result-handling-and-swapchain-recreation).
 - [Audit finding 11](../TECHNICAL_AUDIT.md#11-ubos-are-per-object-but-camera-and-transform-sets-are-global-per-image) is addressed in source by per-component descriptor sets, so uploading distinct model matrices now binds each object to its own range. Device validation with two objects is pending.
 - The worked example is a numerical check of the formulas on stated inputs. Device validation would need to inspect the packaged shader interface, verify the data available before draw, and compare actual geometry, orientation, and aspect with a known test extent, including the 90° case.

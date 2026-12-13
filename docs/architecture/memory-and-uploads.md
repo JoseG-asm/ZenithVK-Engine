@@ -97,7 +97,7 @@ sequenceDiagram
 
 ### Texture upload
 
-[`TextureLoader::load`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L39-L82) decodes the asset with `stbi_load(..., STBI_rgb_alpha)`, rejects a failed decode or non-positive dimensions, and creates a device-local optimal-tiling `VK_FORMAT_R8G8B8A8_SRGB` image with one sample and one mip level. Instead of allocating staging memory, it passes the decoded pixels to [`Uploader::stageTexture`](../../app/src/main/cpp/src/zenith/graphics/uploads/uploader.cpp#L52-L74), which copies them into the shared arena and queues the image copy; the decoded CPU pixels are then freed. The image stays in `UNDEFINED` until the flush transitions it.
+[`TextureLoader::load`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L39-L82) decodes the asset with `stbi_load(..., STBI_rgb_alpha)`, rejects a failed decode or non-positive dimensions, and creates a device-local optimal-tiling `VK_FORMAT_R8G8B8A8_SRGB` image with one sample and one mip level. Instead of allocating staging memory, it passes the decoded pixels to [`Uploader::stageTexture`](../../app/src/main/cpp/src/zenith/graphics/uploads/uploader.cpp#L90-L121), which copies them into the shared arena and queues the image copy; the decoded CPU pixels are then freed. The image stays in `UNDEFINED` until the flush transitions it.
 
 Source: [texture.cpp, image creation and staging](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L61-L82).
 
@@ -128,7 +128,7 @@ rebind(m_vulkanSwapChain, m_textureSetFactory);
 
 ### Batched upload flush
 
-[`Uploader::flush`](../../app/src/main/cpp/src/zenith/graphics/uploads/uploader.cpp#L76-L140) records every pending copy into **one** one-shot command buffer, submits it once, and waits once. Each texture entry contributes three operations in order:
+[`Uploader::flush`](../../app/src/main/cpp/src/zenith/graphics/uploads/uploader.cpp#L170-L260) records every pending copy into **one** one-shot command buffer and submits that batch once. Each texture entry contributes three operations in order:
 
 | Operation | How it is recorded | Why it exists |
 | --- | --- | --- |
@@ -136,9 +136,9 @@ rebind(m_vulkanSwapChain, m_textureSetFactory);
 | Buffer-to-image copy | `vkCmdCopyBufferToImage` at the staged arena offset, with row length and image height zero for tightly packed data, the color subresource, and extent covering the decoded image. | Transfers the staged pixels into the image in its device layout. |
 | `TRANSFER_DST_OPTIMAL` → `SHADER_READ_ONLY_OPTIMAL` | `VkImageMemoryBarrier`, `TRANSFER` → `FRAGMENT_SHADER`, `TRANSFER_WRITE` → `SHADER_READ`. | Makes the transfer writes available to fragment sampling and sets the layout described by the texture descriptor. |
 
-Buffer entries contribute a `vkCmdCopyBuffer` and a `TRANSFER_WRITE` → `VERTEX_ATTRIBUTE_READ` barrier. After `endSingleTimeCommands` returns, the pending list is cleared and the arena offset resets to zero, so the mapped chunk is reused by the next batch.
+Buffer entries contribute a `vkCmdCopyBuffer` and a `TRANSFER_WRITE` → `VERTEX_ATTRIBUTE_READ | INDEX_READ` barrier. With timeline semaphores the batch is submitted with a `VkTimelineSemaphoreSubmitInfo` value and owns its staging buffer, so the arena offset resets immediately and the next batch gets a fresh arena; [`Uploader::retire`](../../app/src/main/cpp/src/zenith/graphics/uploads/uploader.cpp#L262-L285) frees completed batches by comparing `vkGetSemaphoreCounterValue` with the submitted values, without blocking. Frame submissions chain the newest value through `CommandBuffer::submit(..., timelineWait, timelineValue)`, so the first draw that reads the bytes waits on the GPU instead of the host. Only devices without timeline semaphores take the synchronous path, where `endSingleTimeCommands` waits for the same fence.
 
-Two properties matter for scaling. Memory is bounded: the arena grows geometrically up to a 64 MiB chunk and flushes early when a batch would overflow it, so host staging cost is one chunk regardless of asset count. Submissions are bounded: `N` uploads cost one submission and one host wait, not `N`. The price is a deferred layout: a staged image is not sampleable until a flush, and every destruction path must flush first, which is why [`Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L618-L640) flushes at the top of `prepareDraws` and before removing or replacing an object.
+Three properties matter for scaling. Memory is bounded: the arena grows geometrically up to a 64 MiB chunk and flushes early when a batch would overflow it, so host staging cost is one chunk regardless of asset count. Submissions are bounded: `N` uploads cost one submission, not `N`, and no host wait when the device supports timeline semaphores. Lifetimes are explicit: a staged image is not sampleable until a flush, every destruction path flushes first, and a deferred release waits for upload completion only when a batch that could reference the resource is still outstanding. [`Scene`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L934-L1139) flushes at the top of `prepareDraws` and before removing or replacing an object.
 
 ```mermaid
 sequenceDiagram
@@ -152,22 +152,21 @@ sequenceDiagram
     Note over Arena: Layouts stay UNDEFINED / no data until flush.
     Arena->>Cmd: flush, beginSingleTimeCommands
     Cmd->>GPU: record barriers and copies for every pending entry
-    Arena->>Cmd: endSingleTimeCommands
-    Cmd->>GPU: one submit with one one-shot fence
-    GPU-->>Cmd: fence completion observed by one host wait
-    Arena->>Arena: clear pending list and reset the offset
-    Note over Arena: The same mapped chunk serves the next batch.
+    Arena->>GPU: one submit signalling the timeline value
+    Arena->>Arena: keep the staging buffer with the batch, reset the offset
+    GPU-->>Arena: later retire() observes the value complete and frees the batch
+    Note over Arena: A device without timeline semaphores waits on the one-shot fence instead.
 ```
 
 ### Persistent uniform mappings
 
-Camera and transform uniform buffers use a different path. [`UniformBuffer` allocation methods](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L69-L152) create one mapped `HOST_VISIBLE | HOST_COHERENT` buffer per image `i` for each uniform block. [`Renderable::updateUniforms`](../../app/src/main/cpp/src/zenith/core/components/renderable.cpp#L50-L53), called from [`Scene::prepareDraws`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L618-L646), writes the camera and model ranges after the scene has waited for the image's last tracked graphics reader and before the consuming submit. Both writers cache their last inputs per image: the camera only recomputes `view`/`proj` when the eye position, the display aspect, or `clipTransform` changed, and the model copy is skipped when the matrix is byte-identical, so a static object costs no write at all and the camera costs no trigonometry per draw. The descriptor identity and mapping persist across frames. See [Frame Lifecycle](frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
+Camera and transform uniforms use a different path. [`UniformBuffer::allocateCameraBuffer` and `updateCameraBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L41-L111) create one mapped `HOST_VISIBLE | HOST_COHERENT` camera range per image; [`Scene::prepareDraws`](../../app/src/main/cpp/src/zenith/core/components/scene.cpp#L934-L1139) writes the camera once per image and the model matrix of every draw into the [`TransformArena`](../../app/src/main/cpp/src/zenith/graphics/buffers/transform_arena.cpp#L54-L66), whose per-image buffers are persistently mapped and aligned to `minUniformBufferOffsetAlignment`. The dynamic transform descriptor offset selects the object's slot, so uniforms cost `2 × N` descriptor sets instead of `2 × R × N`. Both writers cache their last inputs: the camera only recomputes `view`/`proj` when the eye position, the display aspect, or `clipTransform` changed, and a transform slot is skipped when its matrix is byte-identical, so a static object costs no write at all. The descriptor identity and mapping persist across frames. See [Frame Lifecycle](frame-lifecycle-and-synchronization.md#one-frame-through-the-source).
 
 ```mermaid
 flowchart LR
-    CPU["Scene update and matrix calculation"]
-    Owner["Camera or Transform owns UniformBuffer"]
-    Buffers["UniformBuffer owns Buffer instances by image i"]
+    CPU["Scene writes the camera and each model matrix"]
+    Owner["Scene owns the camera UniformBuffer and the TransformArena"]
+    Buffers["UniformBuffer and TransformArena own Buffer instances by image i"]
     Memory["Buffer owns VkBuffer and VkDeviceMemory"]
     Mapping["Retained CPU mapping of coherent memory"]
     Set["Descriptor set references range of VkBuffer"]
@@ -179,7 +178,7 @@ flowchart LR
     Set --> Shader
 ```
 
-An illustrative configuration of three swapchain images gives three camera buffers and three transform buffers for one active renderable, each with its own allocation and mapping. Another object constructs another pair of arrays and another batch of descriptor sets, so its matrices do not overwrite the first object's bindings. Memory use grows with `R × N` uniform buffers; the descriptor pool budget and free path are described in [Descriptors](descriptors-and-shaders.md#pool-capacity-and-allocation).
+An illustrative configuration of three swapchain images gives three camera buffers and three transform arena buffers for the whole scene, each with its own allocation and mapping; the buffer count is independent of the object count. The transform arena reserves one slot per draw and grows a new generation when the scene outgrows it, retiring the previous buffers after the frames that referenced them; the capacity itself does not shrink. The descriptor pool budget and free path are described in [Descriptors](descriptors-and-shaders.md#pool-capacity-and-allocation).
 
 ### Release points
 
@@ -187,12 +186,12 @@ An illustrative configuration of three swapchain images gives three camera buffe
 
 | Storage | Source-level release point |
 | --- | --- |
-| Staging arena | [`Uploader::flush`](../../app/src/main/cpp/src/zenith/graphics/uploads/uploader.cpp#L76-L140) clears the pending list and resets the offset after the one-shot submit completes, so the same mapped chunk is reused. [`Uploader::~Uploader`](../../app/src/main/cpp/src/zenith/graphics/uploads/uploader.cpp#L40-L50) waits for submitted work before releasing the arena when a batch is still pending. |
-| Texture view, image, and backing memory | [`TextureLoader::~TextureLoader`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L32-L38) destroys the view, destroys the image, and then frees its memory. A failed view creation or set allocation uses the same cleanup. |
-| Vertex device buffer | [`VertexBuffer::~VertexBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L37-L39) resets the device buffer; the bytes it staged live in the arena, not in the mesh. |
-| Mapped UBOs | [`UniformBuffer::~UniformBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L67) releases through the owned buffer vectors. Teardown does not consult swapchain metadata. |
+| Staging batch | [`Uploader::flush`](../../app/src/main/cpp/src/zenith/graphics/uploads/uploader.cpp#L170-L260) hands the staging buffer to the submitted batch and resets the offset; [`Uploader::retire`](../../app/src/main/cpp/src/zenith/graphics/uploads/uploader.cpp#L262-L285) frees each batch once its timeline value is complete. [`Uploader::~Uploader`](../../app/src/main/cpp/src/zenith/graphics/uploads/uploader.cpp#L75-L88) confirms completion before releasing batches that are still outstanding. |
+| Texture view, image, and backing memory | [`TextureLoader::~TextureLoader`](../../app/src/main/cpp/src/zenith/graphics/textures/texture.cpp#L32-L38) destroys the view, destroys the image, and then frees its memory. A failed view creation or set allocation uses the same cleanup. A removed entity's texture is destroyed by the deferred release instead of immediately. |
+| Mesh slices | [`MeshManager::~MeshManager`](../../app/src/main/cpp/src/zenith/core/components/mesh_manager.cpp#L59-L64) returns the vertex and index slices to the shared [`BufferArena`](../../app/src/main/cpp/src/zenith/graphics/buffers/buffer_arena.cpp#L75-L95); the arena itself is owned by `Scene` and never rebinds a chunk, so an allocation stays valid until it is freed. |
+| Mapped UBOs | [`UniformBuffer::~UniformBuffer`](../../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L39) releases its camera buffers; [`TransformArena::~TransformArena`](../../app/src/main/cpp/src/zenith/graphics/buffers/transform_arena.cpp#L27) releases the active and retired generations. Teardown does not consult swapchain metadata. |
 
-These points describe where destruction is called. The associated execution must have completed, and recordings that reference the released resources must not be submitted again. See [teardown](engine-lifecycle-and-ownership.md#teardown) and [command cache dependencies](command-buffers.md#what-gets-cached-and-when-it-is-invalidated).
+These points describe where destruction is called. The associated execution must have completed, and recordings that reference the released resources must not be submitted again. Removal paths therefore drop the recording first and defer the destructors through the [retirement queue](frame-lifecycle-and-synchronization.md#deferred-retirement-of-replaced-resources). See [teardown](engine-lifecycle-and-ownership.md#teardown) and [command cache dependencies](command-buffers.md#what-gets-cached-and-when-it-is-invalidated).
 
 ## Vulkan Contract
 
@@ -208,7 +207,7 @@ API references: [VkMemoryRequirements](https://docs.vulkan.org/refpages/latest/r
 
 ## Inferred Intent
 
-Staging lets static draw data use memory suitable for GPU access while the uploads start from memory writable by the CPU. The coherent persistent mappings avoid a map/unmap and transfer submission for small recurring matrix updates. Device resources still receive one dedicated allocation each, which is simple to inspect but increases allocation count as content grows; the shared upload arena bounds the host side of staging, and per-object uniform duplication remains. Texture and mesh uploads are grouped into one submission per flush, so setup costs one wait per batch rather than one per asset.
+Staging lets static draw data use memory suitable for GPU access while the uploads start from memory writable by the CPU. The coherent persistent mappings avoid a map/unmap and transfer submission for small recurring matrix updates. Textures still receive one dedicated image allocation each, because Vulkan requires dedicated memory only when the driver reports it but the current path keeps image ownership simple; mesh vertices and indices come from device-local arenas, and camera and transform uniforms come from one buffer per image plus one transform arena, so per-object uniform duplication is gone. Texture and mesh uploads are grouped into one submission per flush, so setup costs one submission per batch rather than one per asset, and no host wait when the device supports timeline semaphores.
 
 ## Known Issues and Validation
 
@@ -219,3 +218,12 @@ Staging lets static draw data use memory suitable for GPU access while the uploa
 ## Future Considerations
 
 Replacing the dedicated allocations with a pool or a shared allocator may be valuable at larger content counts, as may batching per-object uniform blocks into one arena with dynamic offsets. Each change should be measured separately from the remaining one-shot error and cleanup paths, and each needs validation on a device.
+
+## Buffer copy hazards on arena reuse
+
+Arena slices are recycled after their owners retire, so a later upload can write bytes that an earlier draw used as vertex or index data. The retirement queue proves that the frame slots referencing the old owner have retired, but the upload batch is a separate submission and still needs an explicit execution dependency for the overwritten range. The flush records two dependencies per buffer copy:
+
+- **WAR before the copy:** `VERTEX_ATTRIBUTE_READ | INDEX_READ` to `TRANSFER_WRITE` for exactly `[destinationOffset, destinationOffset + size)`. The source stage is `ALL_COMMANDS`, which covers attribute and index fetch in the legacy pipeline-stage model and in `synchronization2` alike; `synchronization2` converts the barrier through the existing path.
+- **RAW after the copy:** `TRANSFER_WRITE` to `VERTEX_ATTRIBUTE_READ | INDEX_READ` at `VERTEX_INPUT`, unchanged, so the next draw observes the new bytes.
+
+This adds no host wait and no `vkDeviceWaitIdle`: the dependency is recorded inside the upload command buffer, and the synchronous fallback still waits only on its own fence while the asynchronous path keeps the timeline semaphore. A first-use copy (memory never read before) is valid under the same barrier because the source scope simply matches nothing.
