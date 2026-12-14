@@ -50,7 +50,9 @@
 - Integrate Pull Requests with merge commits so every individual commit is preserved.
 - Synchronize `development` with `main` after every integration.
 - Temporary branches are allowed only for high-risk experiments and require explicit authorization.
-- Push, merge, rebase and branch deletion require explicit authorization. Never force-push.
+- A developer approval of the implementation together with the commit authorization also authorizes the corresponding push to `origin/development`. Do not request a second authorization only for that push, and never accumulate approved commits only in the local repository.
+- Push only `development`; integrating it into `main` happens exclusively through an approved Pull Request.
+- Merge, rebase and branch deletion require explicit authorization. Never force-push.
 - Historical branches remain until cleanup is explicitly authorized.
 
 ## Documentation
