@@ -1,5 +1,6 @@
 #include "core/engine.h"
 #include "graphics/util.h"
+#include "telemetry/jni_transport.h"
 
 #include <exception>
 #include <memory>
@@ -144,10 +145,14 @@ Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_switchScene(JNIE
 }
 
 extern "C"
-JNIEXPORT jint JNICALL
-Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_getActiveScene(JNIEnv *env,
-                                                                               jobject thiz) {
-    return g_engine ? static_cast<jint>(g_engine->getActiveScene()) : 0;
+JNIEXPORT jobject JNICALL
+Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_getTelemetry(JNIEnv *env,
+                                                                              jobject thiz) {
+    // The publisher lock and the snapshot copy finish before any JNI object is built. No renderer or
+    // Vulkan state is read from this thread.
+    if (!g_engine) return nullptr;
+    const auto snapshot = g_engine->getTelemetrySnapshot();
+    return ZenithVK::Telemetry::Jni::BuildTelemetryDto(env, snapshot);
 }
 
 extern "C"

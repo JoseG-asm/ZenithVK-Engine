@@ -1,5 +1,6 @@
 package com.mcdev.zenithengine.ui.editor
 
+import com.mcdev.zenithengine.data.engine.EngineTelemetry
 import com.mcdev.zenithengine.data.engine.SceneIds
 
 /**
@@ -11,6 +12,7 @@ data class EditorUiState(
     val activeScene: Int = SceneIds.SCENE_1,
     val fps: Float = 0f,
     val frameTime: Float = 0f,
+    val telemetry: EngineTelemetry? = null,
     val engineAvailable: Boolean = true,
     val showHierarchy: Boolean = true,
     val showInspector: Boolean = true,

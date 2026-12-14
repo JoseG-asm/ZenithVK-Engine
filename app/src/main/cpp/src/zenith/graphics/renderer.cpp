@@ -31,8 +31,6 @@
 #include <functional>
 
 namespace {
-    std::atomic<float> g_frameTime{0.0f};
-
     class TraceSection {
     public:
         explicit TraceSection(const char* name) : m_enabled(ATrace_isEnabled()) {
@@ -488,7 +486,6 @@ bool ZenithVK::Graphics::Renderer::swapchainNeedsRecreation(bool& fullQuery) {
 }
 
 void ZenithVK::Graphics::Renderer::renderer() {
-    g_frameTime.store(0.0f, std::memory_order_relaxed);
     m_running.store(true);
     m_renderThread = std::thread([this] {
         m_lifecycle = Telemetry::LifecycleState::Starting;
@@ -511,7 +508,6 @@ void ZenithVK::Graphics::Renderer::renderer() {
             publishTelemetry(true);
             __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Renderer failed: unknown exception");
         }
-        g_frameTime.store(0.0f, std::memory_order_relaxed);
         m_lifecycle = Telemetry::LifecycleState::Stopping;
         publishTelemetry(true);
         releaseResources();
@@ -568,8 +564,7 @@ void ZenithVK::Graphics::Renderer::runFrames() {
     using Clock = std::chrono::steady_clock;
     constexpr u32 SURFACE_CHECK_INTERVAL = 30;
     constexpr u32 MAX_SUBOPTIMAL_RECREATIONS = 3;
-    auto lastFrame = Clock::now();
-    auto lastUpdate = lastFrame;
+    auto lastUpdate = Clock::now();
     u32 framesUntilSurfaceCheck = SURFACE_CHECK_INTERVAL;
     constexpr u32 MEMORY_REPORT_INTERVAL = 600;
     u32 framesUntilMemoryReport = MEMORY_REPORT_INTERVAL;
@@ -785,10 +780,6 @@ void ZenithVK::Graphics::Renderer::runFrames() {
         } else if (!recreated && frameResult == VK_SUCCESS) {
             suboptimalRecreations = 0;
         }
-
-        const auto now = Clock::now();
-        g_frameTime.store(std::chrono::duration<float>(now - lastFrame).count(), std::memory_order_relaxed);
-        lastFrame = now;
     }
 }
 
@@ -835,19 +826,4 @@ ZenithVK::Graphics::Renderer::~Renderer() {
     const TraceSection trace("ZenithVK stop/join");
     m_running.store(false);
     if (m_renderThread.joinable()) m_renderThread.join();
-}
-
-extern "C"
-JNIEXPORT jfloat JNICALL
-Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_getCurrentFPS(JNIEnv *env,
-                                                                                     jobject thiz) {
-    const float frameTime = g_frameTime.load(std::memory_order_relaxed);
-    return frameTime > 0.0f ? 1.0f / frameTime : 0.0f;
-}
-
-extern "C"
-JNIEXPORT jfloat JNICALL
-Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_getCurrentFrameTime(
-        JNIEnv *env, jobject thiz) {
-    return g_frameTime.load(std::memory_order_relaxed);
 }

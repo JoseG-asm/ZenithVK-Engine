@@ -44,6 +44,7 @@ class EditorViewModel : ViewModel() {
             activeScene = snapshot.activeScene,
             fps = snapshot.fps,
             frameTime = snapshot.frameTime,
+            telemetry = snapshot.telemetry,
             engineAvailable = snapshot.available,
         )
     }.stateIn(

@@ -12,6 +12,12 @@
 #   public *;
 #}
 
+# JNI telemetry transport: native code looks these classes up by name and calls their constructors.
+# Keep them stable if minification is enabled in a future build.
+-keep class com.mcdev.zenithengine.data.engine.EngineTelemetry { *; }
+-keep class com.mcdev.zenithengine.data.engine.TelemetryMetricDouble { *; }
+-keep class com.mcdev.zenithengine.data.engine.*Telemetry { *; }
+
 # Uncomment this to preserve the line number information for
 # debugging stack traces.
 #-keepattributes SourceFile,LineNumberTable

@@ -1,16 +1,23 @@
 # Native Telemetry Contract
 
-This chapter defines the native telemetry foundation introduced by T1. It is the source of truth for the values the runtime editor will consume in T2. The transport (CSV/text or JSON, JNI and Kotlin mapping) is intentionally not part of T1.
+This chapter defines the native telemetry foundation introduced by T1 and the JNI/Kotlin transport added by T2. It is the source of truth for the values the runtime editor consumes and for the availability rules the diagnostics cards must preserve.
 
 ## Scope and boundaries
 
-T1 adds one typed snapshot, per-frame collection inside the renderer and scene, and a periodic publisher. It does not change rendering, synchronization, shaders, dependencies, Kotlin or Compose. The renderer remains the only writer of rendering state; telemetry only observes sources that already exist.
+T1 adds one typed snapshot, per-frame collection inside the renderer and scene, and a periodic publisher. T2 adds one JNI read per collection cycle and immutable Kotlin models in `data/engine`; it does not change rendering, synchronization, shaders, dependencies, layout, dimensions or card composition. The renderer remains the only writer of rendering state; telemetry only observes sources that already exist.
 
-The contract lives in:
+The native contract lives in:
 
 - [`telemetry_types.h`](../app/src/main/cpp/src/zenith/telemetry/telemetry_types.h): snapshot, sections, availability wrapper and feature states.
 - [`telemetry.h`](../app/src/main/cpp/src/zenith/telemetry/telemetry.h): single-slot publisher.
 - [`telemetry.cpp`](../app/src/main/cpp/src/zenith/telemetry/telemetry.cpp): publisher implementation.
+
+The T2 transport lives in:
+
+- [`EngineTelemetry.kt`](../app/src/main/java/com/mcdev/zenithengine/data/engine/EngineTelemetry.kt): typed Kotlin DTOs and enum mapping.
+- [`EngineBridge.kt`](../app/src/main/java/com/mcdev/zenithengine/data/engine/EngineBridge.kt): single guarded JNI read per poll.
+- [`jni_transport.cpp`](../app/src/main/cpp/src/zenith/telemetry/jni_transport.cpp): native DTO construction and cached JNI bindings.
+- [`native-lib.cpp`](../app/src/main/cpp/native-lib.cpp): the `getTelemetry` entry point.
 
 The snapshot is a fixed-size plain struct. It owns no heap memory and contains no `std::string`, `std::vector` or other allocating member, so publication neither allocates nor enters Vulkan.
 
@@ -98,14 +105,71 @@ The current pipeline is fixed to `VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST` with prim
 
 No snapshot is published while the publisher's mutex is held by a reader beyond the single struct copy. Publication is O(size of snapshot), not O(objects), and does not walk scene containers.
 
-## T2 next steps
+## T2 transport contract
 
-1. Define the transport contract from `TelemetrySnapshot`: a single read at 500 ms (or on sequence change), with schema versioning and explicit availability for every optional field.
-2. Add one JNI entry that copies the snapshot into a transport-owned buffer or serializes it; no JNI call may occur per frame.
-3. Map enums and fixed arrays in Kotlin (`EngineSnapshot`/`EditorTelemetry`) and keep N/A distinct from zero.
-4. Validate on a Vulkan-capable arm64-v8a device: counters against the existing renderer/benchmark logs, cache-hit reuse, scene switch and resize transitions, GPU timing off/on, feature states on a device with and without optional extensions, and teardown behavior.
-5. Keep Phase 3 blocked until T1 and T2 are validated.
+T2 adds one JNI read per collection cycle and maps the native snapshot into immutable Kotlin models. The editor keeps its existing 500 ms lifecycle-aware polling; no UI layout or card composition changed in this batch.
+
+### Chosen representation: typed Kotlin DTO built by JNI
+
+The transport returns a `com.mcdev.zenithengine.data.engine.EngineTelemetry` object. JNI constructs the nested data classes after copying the shared snapshot; it never exposes the C++ struct, a packed byte layout or a raw pointer.
+
+| Alternative | Assessment |
+| --- | --- |
+| Raw binary POD/buffer | Lowest call overhead, but every field needs a manual offset, width, alignment, endianness and version check. A layout mismatch silently corrupts values, and nullable/availability state would need a parallel wire format. At 2 Hz the overhead saved over objects is irrelevant. Rejected. |
+| Text CSV or JSON | Human-readable and easy to log, but requires escaping, parsing, number formatting and a schema parser; malformed input and locale/format drift become runtime failures. It also adds parsing allocations on the Kotlin side. Rejected for this contract. |
+| Typed Kotlin DTO built by JNI | Chosen. The public boundary is typed and nullable where the native section is unavailable; enums preserve the four feature states; 64-bit counters map directly to `Long`; the Kotlin compiler and `javap` verify constructor signatures. The cost is one small object graph per 500 ms poll, which is negligible and never runs on the render thread. |
+
+The JNI entry is:
+
+```kotlin
+external fun getTelemetry(): EngineTelemetry?
+```
+
+A null result means the native engine is not alive (or the DTO could not be built); the repository then reports an unavailable sample instead of retaining old values. The DTO still carries `schemaVersion`, so a future transport change can be rejected or adapted explicitly.
+
+### C++ to Kotlin mapping
+
+| Native | Kotlin | Contract |
+| --- | --- | --- |
+| `TelemetrySnapshot` | `EngineTelemetry` | One root immutable object. |
+| `u32 schemaVersion` | `Int schemaVersion` | Wire schema version; currently 1. |
+| `u64 sequence` | `Long sequence` | Monotonic publication counter. |
+| `LifecycleState` | `TelemetryLifecycle` | Starting, Running, Stopping, Stopped, Failed, Unknown. |
+| `SceneInfo` | `SceneTelemetry` | Active scene id and requested stress preset. |
+| `CumulativeCounters` (six `u64`) | `CumulativeTelemetry` (six `Long`) | Accumulated counters; no truncation. |
+| `Metric<double>` | `TelemetryMetricDouble(value, available)` | Per-scalar availability; a valid zero keeps `available=true`. |
+| `Metric<FrameMetrics>` | `FrameTelemetry?` | Null when the scene has not presented a frame. |
+| `PrimitiveTopology` | `PrimitiveTopology` | Unknown, list, strip, fan, other. |
+| `Metric<SurfaceInfo>` | `SurfaceTelemetry?` | Null when no swapchain generation is alive. Vulkan enums stay as integer wire values for T3 to name. |
+| `Metric<GraphicsSettings>` | `GraphicsTelemetry?` | Requested and negotiated fields remain separate and explicit. |
+| `Metric<MemoryInfo>` | `MemoryTelemetry?` | Totals plus an immutable `List<MemoryHeapTelemetry>` built from usage, budget and heap flags. |
+| `Metric<VulkanInfo>` | `VulkanTelemetry?` | Identity, extension booleans, validation state and capability states. |
+| `FeatureState` | `VulkanFeatureState` | Unknown, Unsupported, Disabled, Enabled; only Enabled is reported as active. |
+| `char deviceName[]` | `String deviceName` | Bounded and sanitized to printable ASCII before `NewStringUTF`. |
+| `VkFormat`, `VkColorSpaceKHR`, `VkPhysicalDeviceType`, `VkPresentModeKHR`, sample count | `Int` wire values | T3 names and formats them; the transport does not invent enum labels. |
+
+All optional scalars use `available`, all optional sections are nullable, and `EngineSnapshot.available` describes whether the transport produced a sample. It is not a capability claim. `EngineSnapshot.activeScene`, `fps` and `frameTime` remain derived compatibility properties for the current editor: FPS and frame time come from the last accepted presentation interval, while the full `TimingTelemetry` also exposes the native average and individual GPU sample.
+
+### Ownership, threading and lifecycle
+
+- The JNI entry runs on the main thread, like every existing Activity JNI symbol. It checks `g_engine`, then calls `Engine::getTelemetrySnapshot`, which copies the publisher slot under its lock and returns by value. The lock is released before any Kotlin class is constructed.
+- Native class and constructor identifiers are resolved once and cached as JNI global references. The classes are application-lifetime objects; the cache is not touched from the render thread. `proguard-rules.pro` keeps the DTO class names for future minified builds.
+- JNI local references are bounded (the snapshot is built as a shallow tree of small objects) and are released automatically when the native method returns. The device name is sanitized to ASCII before `NewStringUTF`.
+- If a class lookup, allocation or constructor fails, JNI returns null or leaves its pending exception for Kotlin; `EngineBridge` converts either outcome to `EngineSnapshot(available=false)`. It never exposes a partially built object.
+- On teardown, `nativeAvailable` is cleared before the bridge is detached and the Activity is destroyed; `onSurfaceDestroyed` resets `g_engine`. A poll that still observes the engine reports its final lifecycle and unavailable sections, while a poll after destruction returns null.
+- The transport reads no Vulkan handle, performs no GPU wait and introduces no queue operation. The only new synchronization is the existing publisher copy once per collection cycle.
+
+## T3 next steps
+
+1. Consume `EditorUiState.telemetry` in the diagnostics cards without changing the layout dimensions; format each value with its own availability and feature state.
+2. Map Vulkan format, present mode, device type and sample-count wire values to user-facing labels.
+3. Display requested versus negotiated graphics settings and the per-heap memory flags; use `N/A` for null sections and disabled features, never zero.
+4. Keep FPS/frame time compatible through `EngineSnapshot` or replace the three derived fields only after the cards use the typed model.
+5. Validate on a Vulkan-capable arm64-v8a device: counters against renderer/benchmark logs, cache-hit reuse, scene switch, resize, failure/teardown, GPU timing off/on, optional-feature states, and a device without at least one optional extension. Phase 3 remains blocked.
 
 ## Verification status
 
-The native sweep used the pinned NDK Clang with `-std=c++26 -fsyntax-only -Wall -Wextra -Wformat=2` over every `.cpp` under `app/src/main/cpp/src` plus `native-lib.cpp`, for `aarch64-linux-android24`, in two passes with validation, GPU timing and benchmark macros all `0` and all `1`: 36 translation units, 72 checks, no diagnostics. This verifies syntax and preprocessor combinations only. No Gradle build, link, shader compilation or device run was performed by the agent.
+- **Native syntax:** the pinned NDK Clang accepted every `.cpp` under `app/src/main/cpp/src` plus `native-lib.cpp` for `aarch64-linux-android24` in two passes with validation, GPU timing and benchmark macros all `0` and all `1`: 37 translation units, 74 checks, no diagnostics. Flags were `-std=c++26 -fsyntax-only -Wall -Wextra -Wformat=2` with `src/zenith`, `deps/stb` and `deps/glm` include paths.
+- **Kotlin compile:** `:app:compileDebugKotlin` completed successfully with the configured JDK 21 and Gradle wrapper.
+- **Signature audit:** `javap` confirmed that the JNI constructor descriptors used by `jni_transport.cpp` match the Kotlin bytecode for the root DTO, frame, graphics, memory, Vulkan and feature sections.
+- **Not verified:** no Gradle native link/build, APK, shader compilation or device run was performed. Syntax and Kotlin compilation do not prove JNI linkage at runtime, DTO construction success, or device behavior. The developer must run a full build and device validation before this batch is published.

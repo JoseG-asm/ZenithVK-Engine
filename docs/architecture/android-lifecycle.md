@@ -137,7 +137,7 @@ sequenceDiagram
 
 After constructing the renderer and scene, [`Renderer::renderer`](../../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L212-L228) creates the thread that runs the frame. Its `m_running` is an atomic stop flag cleared before the destructor joins the thread. The Activity's separate `AtomicBoolean running` controls metric polling and is cleared in `onDestroy`; it does not stop the C++ loop. See [frame result handling](frame-lifecycle-and-synchronization.md#frame-result-handling-and-swapchain-recreation) for retry and exit behavior.
 
-[`onPostCreate`](../../app/src/main/java/com/mcdev/zenithengine/ui/activities/ZenithBackendActivity.kt#L80-L102) polls `getCurrentFPS()` and `getCurrentFrameTime()` every 1,000 ms. It displays FPS only. Both getters load the same atomic CPU interval, independently per call; FPS is its reciprocal when positive. See [frame metrics](frame-lifecycle-and-synchronization.md#what-the-frame-metrics-measure).
+The Activity's `EngineBridge` polls one consolidated `getTelemetry()` entry every 500 ms from the lifecycle-aware repository. The native side copies the published telemetry slot under its short lock, releases it, and then builds the typed Kotlin DTO; it reads no Vulkan handle and performs no GPU wait. The snapshot reports the effective scene, lifecycle, frame interval and counters, so the UI no longer calls the separate `getActiveScene()`, `getCurrentFPS()` or `getCurrentFrameTime()` exports. See [native telemetry](../TELEMETRY.md) and [frame metrics](frame-lifecycle-and-synchronization.md#what-the-frame-metrics-measure).
 
 ## Vulkan Contract
 

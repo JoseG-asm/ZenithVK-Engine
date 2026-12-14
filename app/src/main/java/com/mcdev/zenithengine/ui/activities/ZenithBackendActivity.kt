@@ -19,6 +19,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.mcdev.zenithengine.BuildConfig
 import com.mcdev.zenithengine.data.engine.EngineBridge
+import com.mcdev.zenithengine.data.engine.EngineTelemetry
 import com.mcdev.zenithengine.ui.editor.EditorScreen
 import com.mcdev.zenithengine.viewmodel.EditorViewModel
 import com.mcdev.zenithengine.ui.theme.ZenithEditorTheme
@@ -52,9 +53,7 @@ class ZenithBackendActivity : ComponentActivity() {
 
         editorViewModel.attach(
             EngineBridge(
-                activeSceneProvider = { if (nativeAvailable) getActiveScene() else 0 },
-                fpsProvider = { if (nativeAvailable) getCurrentFPS() else 0f },
-                frameTimeProvider = { if (nativeAvailable) getCurrentFrameTime() else 0f },
+                telemetryProvider = { if (nativeAvailable) getTelemetry() else null },
                 sceneRequest = { sceneId -> if (nativeAvailable) switchScene(sceneId) },
                 available = { nativeAvailable },
             ),
@@ -145,9 +144,8 @@ class ZenithBackendActivity : ComponentActivity() {
 
     // renderer native functions
 
-    // metrics
-    external fun getCurrentFPS(): Float
-    external fun getCurrentFrameTime(): Float
+    // metrics: one consolidated read per polling cycle
+    external fun getTelemetry(): EngineTelemetry?
 
     // surface hookup
     external fun onSurfaceChanged(
@@ -167,7 +165,4 @@ class ZenithBackendActivity : ComponentActivity() {
 
     // Runtime scene switch: 0 = original demo, 1 = stress scene. Applied at a frame boundary.
     external fun switchScene(sceneId: Int)
-
-    // Effective scene published by the renderer; 0 = Scene 1, 1 = Stress Scene.
-    external fun getActiveScene(): Int
 }

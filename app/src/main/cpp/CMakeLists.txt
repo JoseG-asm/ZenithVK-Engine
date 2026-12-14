@@ -142,6 +142,9 @@ set(ZENITH_SOURCES
         src/zenith/telemetry/telemetry.cpp
         src/zenith/telemetry/telemetry.h
         src/zenith/telemetry/telemetry_types.h
+        # telemetry JNI DTO transport (T2)
+        src/zenith/telemetry/jni_transport.cpp
+        src/zenith/telemetry/jni_transport.h
 
         # jni methods
         native-lib.cpp

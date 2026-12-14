@@ -68,8 +68,10 @@ authoritative source of engine state; Kotlin observes and requests, never duplic
 - Threading: UI events reach C++ through JNI entry points that only store atomic state; processing
   happens on the render thread at frame boundaries. Never call Vulkan or engine state from the UI
   thread, and never read non-atomic C++ state from Kotlin.
-- The native backend is the source of truth. The editor polls `getActiveScene`, FPS and frame time;
-  everything else is N/A until a transport exists. Do not fabricate metrics to fill the layout.
+- The native backend is the source of truth. The editor polls one consolidated `getTelemetry()`
+  snapshot per collection cycle; it never calls per-field getters or touches Vulkan state. The
+  returned typed model distinguishes unavailable sections and metrics from valid zeros. Do not
+  fabricate metrics to fill the layout.
 - Spatial convention: the engine is Z-up; gizmos, axes and any spatial control must respect it. The Compose orientation gizmo was removed; the definitive widget belongs to the Vulkan renderer and must use the real camera orientation instead of a static placeholder.
 
 ## UI architecture

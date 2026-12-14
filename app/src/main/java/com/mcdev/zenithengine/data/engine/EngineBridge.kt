@@ -18,21 +18,20 @@ package com.mcdev.zenithengine.data.engine
  *   across an Activity recreation because the owner calls `detach`.
  */
 class EngineBridge(
-    private val activeSceneProvider: () -> Int,
-    private val fpsProvider: () -> Float,
-    private val frameTimeProvider: () -> Float,
+    private val telemetryProvider: () -> EngineTelemetry?,
     private val sceneRequest: (Int) -> Unit,
     private val available: () -> Boolean = { true },
 ) {
     fun snapshot(): EngineSnapshot {
         if (!available()) return EngineSnapshot(available = false)
         return try {
-            EngineSnapshot(
-                activeScene = activeSceneProvider(),
-                fps = fpsProvider(),
-                frameTime = frameTimeProvider(),
-                available = true,
-            )
+            // One consolidated JNI read per collection cycle; no per-field native calls.
+            val telemetry = telemetryProvider()
+            if (telemetry == null) {
+                EngineSnapshot(available = false)
+            } else {
+                EngineSnapshot(telemetry = telemetry, available = true)
+            }
         } catch (_: Throwable) {
             // A surface teardown can invalidate the native engine between the check and the call.
             EngineSnapshot(available = false)
