@@ -111,3 +111,172 @@ Remaining Stage 2 items: extract `Scene1`/`StressScene` into independent impleme
 ### Initial scene selection
 
 `EngineConfig::initialScene` is applied by the renderer before the first generation is built, through `SceneManager::SetActive(initialScene)`. The manager previously kept its compile-time default (`Scene1`), so `initialScene = Stress` was stored in the configuration but never adopted; `initialize()` then built Scene 1. Initialization now logs `Scene init: requestedInitialScene=... activeScene=...` so a stored request and the active scene can be compared immediately. Scene switching still uses the content-only path, and no other initialization behavior changed.
+## Stage 3 implemented: UI foundation (2026-12-13)
+
+The editor UI is a Jetpack Compose tree hosted by a `ComposeView` inside the existing `ZenithBackendActivity`. The Activity still owns the `SurfaceView`, its holder callbacks, the native engine and the `VirtualJoysticksView`; Compose only places them in the layout, so recompositions never recreate the surface or the swapchain. Joysticks live inside the viewport host, not across the screen, and their multitouch path is unchanged.
+
+Files under `app/src/main/java/com/mcdev/zenithengine/ui/editor/`:
+- `EditorDesign.kt` — design tokens (colours, spacing, typography, corners) and shared chrome: `EditorPanel`, `EditorSectionTitle`, `EditorValueRow`, `EditorPill`, `EditorChip`, `EditorIconButton`, `ZenithEditorTheme`.
+- `EditorTelemetry.kt` — scene naming and N/A formatting for unavailable metrics.
+- `EditorScreen.kt` - composition root: top toolbar, hierarchy, viewport frame (Perspective chip, tool strip), inspector, bottom diagnostics with Stats/Log/Profiler/GPU tabs, status bar, responsive panel widths.
+
+Layout: top toolbar (brand, API dropdown showing Vulkan only, scene dropdown, play/pause/restart/grid/settings, FPS, variant, renderer menu) over a three-pane row and the diagnostics panel; hierarchy and inspector widths are fractions of the available width clamped to 180–280 dp and 200–300 dp, so the viewport keeps priority. Panels and the diagnostics section collapse.
+
+Kotlin → JNI → C++ flow: the scene dropdown calls `switchScene(id)`; the UI never trusts the request and polls `getActiveScene()` every 500 ms, which reads `SceneManager::Active()` on the native side (implemented in this stage). FPS and frame time reuse `getCurrentFPS()`/`getCurrentFrameTime()`. The variant indicator reads `BuildConfig.DEBUG`; no runtime switch is offered.
+
+Read-only benchmark: with `getActiveScene() == 1` the hierarchy shows a single grouped "Stress Objects" node, the add button and inspector editing are disabled, and the Benchmark/Read-only badges are visible. Scene 1 keeps the usual tree with Camera (Global) and the existing object. Directional Light/Grid are not listed because the engine does not implement them yet.
+
+Metrics matrix:
+- Real in this stage: active scene (name/ID), FPS, frame time, build variant, engine status.
+- Rendered as N/A with the final visual structure present: draw calls, instances, objects, triangles, CPU/GPU memory, GPU time, CPU prepare/record, Vulkan version/device/present mode/swapchain images/frames in flight/validation/feature flags, render mode, MSAA, sample shading, anisotropy.
+- Pending native integration: a telemetry snapshot transport (preferably one JSON/struct read per second from data already collected by `Benchmark` and `Device`, never per frame), object/triangle counts per scene, and the editable properties of Scene 1. The UI has no authoritative state: every value is read-only telemetry or a request.
+- Not implemented by design: play/pause/restart, grid toggle, settings content and perspective/tool actions are disabled placeholders; no procedural grid, selection, lighting, shadows or post-processing. The Compose reference gizmo was removed; the definitive orientation gizmo will be drawn by the Vulkan renderer using the real camera orientation and the engine Z-up convention.
+
+Build wiring added for Compose: `org.jetbrains.kotlin.plugin.compose` 2.0.21 (matching Kotlin), Compose BOM 2024.09.00 with UI, foundation, Material3, icons-core and tooling, plus `buildFeatures.compose = true`; `buildConfig` stays enabled because the editor displays the installed variant. Kotlin was not compiled by the agent and there was no device run.
+
+Manual validation: launch landscape, confirm the viewport fills the centre with panels around it, joysticks limited to the viewport, scene dropdown switches both ways and the label follows the effective scene after the switch, FPS/frame time live, Stress Scene read-only, panels collapse, and resizing/rotation keeps the surface and swapchain tied to the viewport extent.
+## UI refinement pass (2026-12-13)
+
+- Safe area: the editor root applies `WindowInsets.safeDrawing`, so cutouts, notches and system bars never clip the toolbar, panels or status bar in landscape.
+- Resizable panels: Hierarchy and Inspector have horizontal dividers; Diagnostics has a vertical divider. Widths and heights are state in dp, clamped against a minimum viewport of 320×160 dp, and Reset Layout restores the proportional defaults. The audit of the resize path showed that any change to the viewport extent reaches `onSurfaceChanged` in `native-lib.cpp`, which destroys and rebuilds the engine (and therefore the swapchain). To avoid a rebuild per drag frame, the divider only updates a numeric preview while dragging and commits the new size on release; a single surface change then follows one user gesture. Moving resize to a swapchain-only path is future work.
+- Window menu (list icon in the toolbar): toggles Hierarchy, Inspector, Diagnostics and Status Bar, plus Reset Layout. Hiding removes the panel completely; the chevron inside each panel is a separate temporary collapse that keeps a narrow rail with the expand arrow in the correct direction.
+- Toolbar cleanup: the redundant Renderer selector is gone (Settings owns it later), the API selector shows only "Vulkan" because the negotiated version is not transported yet, and all emoji/Unicode stand-ins were replaced by Material vector icons or small canvases (pause, grid, brand mark). Play/Pause/Restart/Grid remain disabled placeholders.
+- Viewport: Perspective uses a high-contrast surface; there is no orientation widget in Compose, so nothing implies a live orientation; tools are centred text chips; overlays are clipped to the viewport. Joysticks capture a pointer only when it starts inside the stick visual area and keep tracking the captured pointer anywhere until release/cancel; they live inside the viewport host, so panel, divider and menu touches never reach them.
+- Hierarchy/Inspector: the Scene 1 object is named after the real geometry (Quad) with a "Statue texture" material label; no invented mesh names. Stress Scene replaces editing with read-only benchmark fields (all N/A until transported).
+- Diagnostics: the tab strip uses a compact Material 3 `TabRow` (26 dp) with a 2 dp cyan indicator, small vector icons and 9 sp labels; the four tabs remain visible when the panel is collapsed. The five cards share one height (102 dp) and an explicit diagnostics text style (9 sp with an 11 sp line height and includeFontPadding disabled) so rows no longer inherit the Material 3 body line height. Runtime, Render, Scene and Graphics share one width; Vulkan is 1.8x wider and splits internally into a general column and a "Features" column with a hairline divider, so no metric or name is truncated. Content is anchored to the top, cards with fewer metrics keep the remaining space empty, the row scrolls horizontally before any card is compressed, and a panel shorter than the card row scrolls vertically instead of clipping. The default height (150 dp) fits the tab strip and a full row.
+- Status bar stays compact and hides through the Window menu.
+
+Still pending: telemetry transport (draw calls, instances, objects, triangles, GPU/CPU times and memories, Vulkan device/capabilities), editable properties, functional play/pause/restart, grid and the future Vulkan gizmo. Every one of those renders as N/A or a disabled control.
+## Resize lifecycle, diagnostics density and viewport finish (2026-12-14)
+
+**Surface lifecycle (critical fix).** `onSurfaceChanged` no longer destroys the engine. If an engine already exists it calls `Engine::requestSurfaceResize(width, height)`; the renderer stores the requested extent in atomics and applies it at the next frame boundary. Zero or duplicate extents (compared with the extent of the live generation) are ignored. On a real change the renderer logs `Surface resize: requested/previous`, rebuilds the swapchain-dependent generation for the active scene and restores the captured camera position/forward, so Scene 1 stays Scene 1 and the camera is not reset. Engine creation happens only for the first non-zero surface; definitive teardown still follows `surfaceDestroyed`. `m_lastSurfaceExtent` and `m_swapchainRecreations` make initialization and surface-driven rebuilds distinguishable, and the path keeps the existing bounded waits, present fences, retirement queue and command cache invalidation.
+
+Limitation: the current per-generation ownership still rebuilds scene content (arenas, meshes, textures, descriptor sets) on an extent change; only the engine, the active scene id and the camera pose survive. Moving content to a generation-independent store is the remaining step recorded in the Stage 2 proposal.
+
+**Diagnostics.** The category selector is a compact Material 3 `TabRow`: 26 dp tall, 2 dp cyan indicator below the selected tab, small filled vector icons (Info, List, PlayArrow, Build) and 9 sp labels, with no per-tab background, border or rounded chip. The selection is saved with `rememberSaveable`, so collapsing, expanding or resizing keeps the active tab. The diagnostics text style is explicit (9 sp information, 11 sp line height, 8.5 sp pill text, 10 sp title, includeFontPadding disabled), so rows no longer inherit the Material 3 body line height. The five cards share a fixed 102 dp height with 4 dp padding and no vertical gaps between rows. Runtime, Render, Scene and Graphics share one clamped width; Vulkan is 1.8x wider and uses two internal columns separated by a 1 dp hairline divider: the six general metrics on the left (labels left, values right) and, on the right, a single-line "Features" header with a muted N/A plus five neutral bordered indicators sized to their content, each extension name on one line with no truncation. No feature is shown as enabled because capability telemetry is not transported yet. Content is top-anchored and short cards leave the rest empty; the row scrolls horizontally before cards are compressed. The preferred panel height is 150 dp, which shows the tab strip and a complete card row; reducing it below that scrolls the content vertically instead of clipping it. Horizontal paging between tabs was evaluated but not added: a `HorizontalPager` would compete with the horizontal card scroll for drag gestures.
+
+**Scene labels.** Toolbar and status bar use the bare scene name; the duplicated `Scene: Scene 1` form is gone.
+
+**Viewport.** The Perspective chip is a solid light surface with opaque black text, readable over any rendered content. No orientation gizmo is implemented in Compose; the definitive widget belongs to the Vulkan renderer and will use the real camera orientation with Z-up. Disabled tool chips use a brighter grey, and the Window menu shows On in green and Off in muted grey.
+## Stage 4: MVVM foundation and dependency ownership (2026-12-14)
+
+The editor UI was split into a data layer, a single ViewModel and stateless components. The visual output, tokens, panel behaviour, joysticks and the temporary Debug scene buttons are unchanged; only ownership moved.
+
+### Architecture
+
+```
+app/src/main/java/com/mcdev/zenithengine/
+├── data/engine/
+│   ├── EngineBridge.kt      // JNI lambdas, guarded, never holds the Activity
+│   ├── EngineRepository.kt  // polling Flow + scene request forwarding
+│   └── EngineSnapshot.kt    // immutable telemetry + SceneIds
+├── ui/editor/
+│   ├── EditorScreen.kt      // composition root: layout, drag previews, dispatch
+│   ├── EditorViewModel.kt   // StateFlow, WhileSubscribed polling
+│   ├── EditorUiState.kt     // structural state + telemetry
+│   ├── EditorAction.kt      // sealed intent
+│   ├── EditorTelemetry.kt   // display formatting helpers
+|   +-- components/          // Toolbar, panels, dividers, status bar, window menu
+│   └── diagnostics/         // StatsTab, DiagnosticCard, EmptyTelemetryTab
+├── ui/theme/                // Colors, Dimensions, Typography, EditorTheme (tokens + primitives)
+└── ui/views/                // VirtualJoysticksView (native interop overlay)
+```
+
+### Data flow
+
+```mermaid
+flowchart LR
+    U[User gesture] -->|EditorAction| VM[EditorViewModel]
+    VM -->|structural state| S[EditorUiState]
+    R[EngineRepository] -->|poll 500 ms| B[EngineBridge]
+    B -->|JNI lambdas| N[Native renderer]
+    R -->|EngineSnapshot| VM
+    S --> C[EditorScreen]
+    VM --> C
+    C -->|viewport slot| SV[SurfaceView + joysticks]
+```
+
+### Lifecycle and ownership
+
+```mermaid
+sequenceDiagram
+    participant A as ZenithBackendActivity
+    participant VM as EditorViewModel
+    participant R as EngineRepository
+    A->>VM: attach(EngineBridge(lambdas))
+    Note over VM: bridge stored in AtomicReference
+    VM->>R: snapshots() collected while subscribed
+    R->>A: getActiveScene / FPS / frameTime via lambda
+    A->>VM: detach() before destruction
+    Note over VM: bridge = null; polling reports unavailable
+```
+
+- The ViewModel survives configuration changes, so it never captures an Activity. `attach`/`detach` bind and drop the bridge; the repository reads it through an atomic provider.
+- `WhileSubscribed(5_000)` stops polling when the editor leaves composition or the app is backgrounded.
+- A teardown race returns `EngineSnapshot(available = false)` instead of calling destroyed JNI.
+- The Activity keeps the SurfaceView, the joysticks and the JNI symbols; Compose only places the host view.
+- Scene switching semantics are unchanged: request from any thread, applied at a frame boundary, rejection keeps the active scene.
+
+### Layout contract (unchanged, authoritative for the future implementation)
+
+Top Bar with scene selector, Play/Pause, FPS and Settings; Hierarchy on the left; central Vulkan Viewport with joysticks; Inspector on the right; Status Bar at the bottom; collapsible panels; dark theme; English interface; Fullscreen Benchmark Mode. The Debug-only Scene 1 / Stress Scene controls are temporary validation tools, not the final layout.
+## Stage 5: Android architecture consolidation (2026-12-14)
+
+Stage 5 makes the Stage 4 tree authoritative and removes the legacy Android stack.
+
+### Definite tree
+
+```
+app/src/main/java/com/mcdev/zenithengine/
+├── ZenithApplication.kt        // loads the native library, copies packaged assets
+├── data/engine/
+│   ├── EngineBridge.kt         // guarded JNI lambdas owned by the Activity
+│   ├── EngineRepository.kt     // polling Flow, scene request forwarding
+│   └── EngineSnapshot.kt       // immutable telemetry + SceneIds
+├── viewmodel/
+│   └── EditorViewModel.kt      // the editor's only ViewModel
+├── ui/activities/ZenithBackendActivity.kt
+├── ui/main/MainActivity.kt     // Compose launcher
+├── ui/editor/
+│   ├── EditorScreen.kt         // composition root and layout
+│   ├── EditorUiState.kt
+│   ├── EditorAction.kt
+│   ├── EditorTelemetry.kt
+|   +-- components/             // toolbar, panels, dividers, status bar, window menu
+│   └── diagnostics/            // stats tab, diagnostic card, empty telemetry tab
+├── ui/theme/                   // Colors, Dimensions, Typography, EditorTheme
+└── ui/views/VirtualJoysticksView.kt
+```
+
+### Responsibilities
+
+- `ZenithBackendActivity` extends `ComponentActivity`, owns the surface, joysticks, JNI symbols and the native engine lifecycle, and is the only place that calls the `external` functions.
+- `MainActivity` is a Compose + Material 3 launcher that starts the renderer Activity.
+- `EditorViewModel` reduces `EditorAction` into `EditorUiState` and combines telemetry; it is retained across configuration changes but never holds an Activity.
+- `EngineBridge` is created per Activity, attached on `onCreate` and dropped on `onDestroy`. It receives lambdas only, validates scene ids, and reports `available = false` once its owner tears down.
+- `EngineRepository` polls the bridge through an atomic provider, so the retained ViewModel never dereferences a replaced bridge.
+- The XML layer is gone: no layouts, ViewBinding, AppCompat, Material 2 views, navigation graph or legacy themes. The XML theme is a framework `android:Theme.Material.NoActionBar` that only sets the window surface; all UI uses Compose + Material 3 with the ZenithVK tokens.
+
+### Threading and polling
+
+```mermaid
+sequenceDiagram
+    participant UI as UI thread
+    participant VM as EditorViewModel
+    participant R as EngineRepository
+    participant B as EngineBridge
+    participant N as Native renderer
+    UI->>VM: attach(bridge) in onCreate
+    UI->>VM: collectAsStateWithLifecycle (STARTED)
+    VM->>R: stateIn(WhileSubscribed 5 s) collection
+    R->>B: snapshot every 500 ms
+    B->>N: getActiveScene / FPS / frameTime
+    UI->>VM: collect stops when below STARTED
+    Note over R: polling cancels after the grace period
+    UI->>VM: detach() in onDestroy
+    B->>N: no further calls (available = false)
+```
+
+- Surface callbacks, ViewModel polling and scene requests all run on the main looper; `native-lib.cpp` touches `g_engine` only from those callbacks. The ordering (availability false before destruction, bridge detached before Activity collection ends) is the protection; Kotlin `try/catch` is only defensive.
+- `collectAsStateWithLifecycle` drops the subscription below STARTED, so backgrounding the app stops polling after the 5 s grace period.
+- Scene switching still asks the native renderer, which applies the request at a frame boundary and rejects it without present fences; the UI never assumes the switch succeeded and keeps showing the reported active scene.
