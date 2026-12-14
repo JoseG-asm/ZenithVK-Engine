@@ -3,34 +3,42 @@ package com.mcdev.zenithengine.ui.activities
 import android.os.Bundle
 import android.view.Surface
 import android.view.SurfaceHolder
-import android.view.SurfaceHolder.*
+import android.view.SurfaceHolder.Callback2
 import android.view.SurfaceView
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.lifecycleScope
-import com.mcdev.zenithengine.databinding.ActivityZenithBackendBinding
+import com.mcdev.zenithengine.BuildConfig
+import com.mcdev.zenithengine.data.engine.EngineBridge
+import com.mcdev.zenithengine.ui.editor.EditorScreen
+import com.mcdev.zenithengine.viewmodel.EditorViewModel
+import com.mcdev.zenithengine.ui.theme.ZenithEditorTheme
 import com.mcdev.zenithengine.ui.views.VirtualJoysticksView
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicBoolean
 
-class ZenithBackendActivity : AppCompatActivity() {
-    private lateinit var binding: ActivityZenithBackendBinding
-
-    /**
-     * engine is running
-     */
-    private var running: AtomicBoolean = AtomicBoolean(true);
-
-    // surface view where were render
+/**
+ * Hosts the Vulkan surface and the editor. The Activity owns the JNI symbols, the SurfaceView and the
+ * joysticks; the ViewModel owns editor state and receives an [EngineBridge] built from these lambdas, so
+ * no retained object captures a destroyed Activity.
+ */
+class ZenithBackendActivity : ComponentActivity() {
     private lateinit var surfaceView: SurfaceView
-
-    // Translucent joysticks over the surface: left moves, right looks.
     private lateinit var joysticks: VirtualJoysticksView
+    private lateinit var viewportHost: FrameLayout
+
+    /** Cleared before teardown so a queued telemetry poll degrades instead of calling dead JNI. */
+    @Volatile
+    private var nativeAvailable = true
+
+    private val editorViewModel: EditorViewModel by viewModels { EditorViewModel.factory() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,23 +50,28 @@ class ZenithBackendActivity : AppCompatActivity() {
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
-        binding = ActivityZenithBackendBinding.inflate(layoutInflater)
-        setContentView(binding.root)
+        editorViewModel.attach(
+            EngineBridge(
+                activeSceneProvider = { if (nativeAvailable) getActiveScene() else 0 },
+                fpsProvider = { if (nativeAvailable) getCurrentFPS() else 0f },
+                frameTimeProvider = { if (nativeAvailable) getCurrentFrameTime() else 0f },
+                sceneRequest = { sceneId -> if (nativeAvailable) switchScene(sceneId) },
+                available = { nativeAvailable },
+            ),
+        )
 
         surfaceView = SurfaceView(this)
         surfaceView.holder.addCallback(object : Callback2 {
-            override fun surfaceRedrawNeeded(holder: SurfaceHolder) {
-
-            }
+            override fun surfaceRedrawNeeded(holder: SurfaceHolder) = Unit
 
             override fun surfaceChanged(
                 holder: SurfaceHolder,
                 format: Int,
                 width: Int,
-                height: Int
+                height: Int,
             ) {
+                // The swapchain follows the real surface extent of the viewport, not a fixed size.
                 onSurfaceChanged(holder.surface, format, width, height, filesDir.absolutePath)
-                running.set(true)
             }
 
             override fun surfaceCreated(holder: SurfaceHolder) {
@@ -69,16 +82,7 @@ class ZenithBackendActivity : AppCompatActivity() {
                 onSurfaceDestroyed(holder.surface)
             }
         })
-        //surfaceView.holder.setFixedSize(1280, 720)
-        binding.vulkanContainer.addView(
-            surfaceView, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        )
-        // Minimal translucent joysticks: the left stick moves and strafes, the right stick yaws and
-        // pitches. The view assigns one pointer per stick and only reports normalized offsets; the
-        // native CameraController owns deadzone, sensitivity and speed, so both scenes use it.
+
         joysticks = VirtualJoysticksView(this).apply {
             listener = object : VirtualJoysticksView.Listener {
                 override fun onSticks(leftX: Float, leftY: Float, rightX: Float, rightY: Float) {
@@ -90,58 +94,34 @@ class ZenithBackendActivity : AppCompatActivity() {
                 }
             }
         }
-        binding.vulkanContainer.addView(
-            joysticks, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        )
 
-        // Temporary Debug-only scene switch controls; the final editor layout replaces them.
-
-        val density = resources.displayMetrics.density
-        val buttonWidth = (96 * density).toInt()
-        val buttonHeight = (32 * density).toInt()
-        fun addSceneButton(label: String, sceneId: Int, index: Int) {
-            val button = android.widget.Button(this)
-            button.text = label
-            button.alpha = 0.6f
-            button.textSize = 11f
-            button.setOnClickListener { switchScene(sceneId) }
-            val params = FrameLayout.LayoutParams(buttonWidth, buttonHeight)
-            params.gravity = android.view.Gravity.TOP or android.view.Gravity.START
-            params.leftMargin = (16 * density).toInt()
-            params.topMargin =
-                (16 * density).toInt() + index * (buttonHeight + (8 * density).toInt())
-            binding.vulkanContainer.addView(button, params)
+        // The host keeps the SurfaceView instance for the whole Activity lifetime. Compose only places
+        // it, so recompositions never recreate the surface or the swapchain.
+        viewportHost = FrameLayout(this).apply {
+            addView(surfaceView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(joysticks, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
-        addSceneButton("Scene 1", 0, 0)
-        addSceneButton("Stress Scene", 1, 1)
+
+        setContent {
+            ZenithEditorTheme {
+                EditorScreen(
+                    viewModel = editorViewModel,
+                    viewport = {
+                        AndroidView(
+                            factory = { viewportHost },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    },
+                    debugBuild = BuildConfig.DEBUG,
+                )
+            }
+        }
 
         onBackPressedDispatcher.addCallback(object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 finish()
             }
         })
-    }
-
-    override fun onPostCreate(savedInstanceState: Bundle?) {
-        super.onPostCreate(savedInstanceState)
-
-        // loop for submission rate and loop interval metrics from the native renderer
-        lifecycleScope.launch {
-            while (running.get()) {
-                val fps = getCurrentFPS()
-                val frameTime = getCurrentFrameTime()
-
-                runOnUiThread {
-                    binding.fps.text = String.format("SUBMISSIONS/S: %.2f", fps)
-                }
-
-                delay(1000L)
-            }
-        }
-
     }
 
     override fun onPause() {
@@ -156,8 +136,11 @@ class ZenithBackendActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        // Stop telemetry before the native library can go away, then drop the bridge so the retained
+        // ViewModel cannot call into this destroyed Activity.
+        nativeAvailable = false
+        editorViewModel.detach()
         super.onDestroy()
-        running.set(false)
     }
 
     // renderer native functions
@@ -172,7 +155,7 @@ class ZenithBackendActivity : AppCompatActivity() {
         format: Int,
         width: Int,
         height: Int,
-        filesDirectory: String
+        filesDirectory: String,
     )
 
     external fun onSurfaceCreated(sfc: Surface)
@@ -184,4 +167,7 @@ class ZenithBackendActivity : AppCompatActivity() {
 
     // Runtime scene switch: 0 = original demo, 1 = stress scene. Applied at a frame boundary.
     external fun switchScene(sceneId: Int)
+
+    // Effective scene published by the renderer; 0 = Scene 1, 1 = Stress Scene.
+    external fun getActiveScene(): Int
 }

@@ -140,10 +140,15 @@ class VirtualJoysticksView(context: Context) : View(context) {
     }
 
     private fun assignPointer(pointerId: Int, x: Float, y: Float) {
-        if (x < width * 0.5f) {
-            if (leftPointerId == MotionEvent.INVALID_POINTER_ID) leftPointerId = pointerId
-        } else {
-            if (rightPointerId == MotionEvent.INVALID_POINTER_ID) rightPointerId = pointerId
+        // A stick only captures a pointer that starts inside its visual area; touches elsewhere in the
+        // viewport never grab a stick. Once captured, movement tracking continues anywhere.
+        val captureRadius = baseRadius * 1.4f
+        val leftHit = hypot(x - leftCenterX, y - leftCenterY) <= captureRadius
+        val rightHit = hypot(x - rightCenterX, y - rightCenterY) <= captureRadius
+        when {
+            leftHit && leftPointerId == MotionEvent.INVALID_POINTER_ID -> leftPointerId = pointerId
+            rightHit && rightPointerId == MotionEvent.INVALID_POINTER_ID -> rightPointerId = pointerId
+            else -> return
         }
         updatePointer(pointerId, x, y)
     }
