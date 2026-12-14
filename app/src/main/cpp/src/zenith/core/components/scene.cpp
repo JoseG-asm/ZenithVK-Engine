@@ -513,6 +513,8 @@ void ZenithVK::Graphics::Scene::addComponent<ZenithVK::Graphics::CommandEncoder>
 VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
                                              const std::function<void(Scene&)>& onUpdate) {
     Benchmark::Mark(Benchmark::Phase::FrameBegin);
+    // A failed attempt must never publish counters from a frame that did not present.
+    m_pendingFrameMetrics = {};
     if (!m_waitForFences || !m_resetFences) {
         Util::logVkResult(VK_ERROR_INITIALIZATION_FAILED, "Resolve frame fence entry points", m_currentFrame);
         return VK_ERROR_INITIALIZATION_FAILED;
@@ -558,9 +560,17 @@ VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
     const VkResult fenceReady = preparePresentFence(imageIndex, running);
     if (fenceReady != VK_SUCCESS) return abortAcquiredFrame(fenceReady, "Prepare present fence", imageIndex, running);
     Benchmark::Mark(Benchmark::Phase::PresentSlot);
+    const auto prepareStart = std::chrono::steady_clock::now();
     try {
         onUpdate(*this);
         prepareDraws(imageIndex);
+        // CPU preparation: scene update plus upload/transform preparation. The upload flush may block
+        // on the GPU, so that host wait is removed and reported separately instead of inflating CPU.
+        const double prepareWallMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - prepareStart).count();
+        const double uploadWaitMs = m_pendingFrameMetrics.uploadWaitMs;
+        m_pendingFrameMetrics.prepareMs = uploadWaitMs >= prepareWallMs
+                ? 0.0 : prepareWallMs - uploadWaitMs;
 
         m_commandBuffers->begin(imageIndex, m_secondaryBuffersPerFrame, m_vulkanSwapchain);
         m_commandBuffers->end(imageIndex);
@@ -635,6 +645,11 @@ VkResult ZenithVK::Graphics::Scene::drawScene(const std::atomic<bool>& running,
     Util::logVkResult(presentResult, "vkQueuePresentKHR", m_currentFrame, imageIndex);
 #endif
     Benchmark::Mark(Benchmark::Phase::Presented);
+
+    // Publish the frame metrics only after the presentation call accepted the frame. A cache hit also
+    // lands here: its pending counters were filled from the last recording.
+    m_lastFrameMetrics = m_pendingFrameMetrics;
+    m_hasLastFrameMetrics = true;
 
     m_currentFrame = (m_currentFrame + 1) % m_framesInFlight;
     return presentResult == VK_SUCCESS ? acquireResult : presentResult;
@@ -1068,6 +1083,12 @@ void ZenithVK::Graphics::Scene::prepareDraws(u32 imageIndex) {
     // is what turns a cache hit into a real cache hit instead of a full CPU replay.
     const bool staticRecordingHit = !recordedThisFrame && stressMode &&
             !m_stressConfig.dynamic && m_churnMeshes.empty();
+    const VkPrimitiveTopology topology = m_staticObjectsPipeline->GetTopology();
+    m_pendingFrameMetrics.topology = Telemetry::ClassifyTopology(topology);
+    m_pendingFrameMetrics.uploads = prepareSample.uploads;
+    m_pendingFrameMetrics.uploadWaitMs = prepareSample.uploadWaitMs;
+    m_pendingFrameMetrics.churnCreated = prepareSample.churnCreated;
+    m_pendingFrameMetrics.churnRetired = prepareSample.churnRetired;
     if (staticRecordingHit) {
         // The structural result is unchanged: report the cached grouping, not zeros.
         prepareSample.draws = m_cachedDraws;
@@ -1077,6 +1098,16 @@ void ZenithVK::Graphics::Scene::prepareDraws(u32 imageIndex) {
         prepareSample.descriptorBinds = m_cachedDescriptorBinds;
         prepareSample.bufferBinds = m_cachedBufferBinds;
         prepareSample.recordMs = 0.0;
+        m_pendingFrameMetrics.objects = m_cachedObjects;
+        m_pendingFrameMetrics.draws = m_cachedDraws;
+        m_pendingFrameMetrics.instances = m_cachedInstances;
+        m_pendingFrameMetrics.groups = m_cachedGroups;
+        m_pendingFrameMetrics.triangles = m_cachedTriangles;
+        m_pendingFrameMetrics.descriptorBinds = m_cachedDescriptorBinds;
+        m_pendingFrameMetrics.bufferBinds = m_cachedBufferBinds;
+        m_pendingFrameMetrics.recordings = 0;
+        m_pendingFrameMetrics.recordMs = 0.0;
+        m_pendingFrameMetrics.cacheHit = true;
         Benchmark::AddPrepareSample(prepareSample);
         m_secondaryBuffersPerFrame.push_back(m_commands->endDraws(imageIndex));
         return;
@@ -1258,6 +1289,7 @@ void ZenithVK::Graphics::Scene::prepareDraws(u32 imageIndex) {
     u32 groups = 0;
     u32 descriptorBinds = 0;
     u32 bufferBinds = 0;
+    u64 triangles = 0;
     for (size_t first = 0; first < drawItems.size();) {
         size_t last = first + 1;
         if (instancing) {
@@ -1276,6 +1308,11 @@ void ZenithVK::Graphics::Scene::prepareDraws(u32 imageIndex) {
         if (count > 1) ++groups;
         ++descriptorBinds;
         bufferBinds += 2u + ((item.indexCount > 0 && item.indexBuffer != VK_NULL_HANDLE) ? 1u : 0u);
+        // The draw's effective vertex count depends on indexed vs non-indexed submission; topology
+        // decides how many triangles the assembled stream produces. Instance count multiplies both.
+        const bool indexed = item.indexCount > 0 && item.indexBuffer != VK_NULL_HANDLE;
+        const u32 vertices = indexed ? item.indexCount : item.vertexCount;
+        triangles += static_cast<u64>(Telemetry::TriangleCount(vertices, topology)) * count;
         first = last;
     }
     if (recordedThisFrame) {
@@ -1291,6 +1328,7 @@ void ZenithVK::Graphics::Scene::prepareDraws(u32 imageIndex) {
         m_cachedGroups = groups;
         m_cachedDescriptorBinds = descriptorBinds + 1u;
         m_cachedBufferBinds = bufferBinds;
+        m_cachedTriangles = triangles > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<u32>(triangles);
     }
     prepareSample.objects = m_cachedObjects;
     prepareSample.instances = m_cachedInstances;
@@ -1298,6 +1336,16 @@ void ZenithVK::Graphics::Scene::prepareDraws(u32 imageIndex) {
     prepareSample.groups = m_cachedGroups;
     prepareSample.descriptorBinds = m_cachedDescriptorBinds;
     prepareSample.bufferBinds = m_cachedBufferBinds;
+    m_pendingFrameMetrics.objects = m_cachedObjects;
+    m_pendingFrameMetrics.draws = m_cachedDraws;
+    m_pendingFrameMetrics.instances = m_cachedInstances;
+    m_pendingFrameMetrics.groups = m_cachedGroups;
+    m_pendingFrameMetrics.triangles = m_cachedTriangles;
+    m_pendingFrameMetrics.descriptorBinds = m_cachedDescriptorBinds;
+    m_pendingFrameMetrics.bufferBinds = m_cachedBufferBinds;
+    m_pendingFrameMetrics.recordings = recordedThisFrame ? 1u : 0u;
+    // A dynamic stress frame can reuse an existing recording without the static early exit above.
+    m_pendingFrameMetrics.cacheHit = !recordedThisFrame;
     if (logDrawGrouping) {
         if (instancing && vkDraws == prepareSample.objects && prepareSample.objects > 1) {
             __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
@@ -1344,6 +1392,7 @@ void ZenithVK::Graphics::Scene::prepareDraws(u32 imageIndex) {
             ? std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - recordStart).count()
             : 0.0;
+    m_pendingFrameMetrics.recordMs = prepareSample.recordMs;
     Benchmark::AddPrepareSample(prepareSample);
 }
 

@@ -111,6 +111,7 @@ void ZenithVK::Graphics::Pipeline::createGraphicsPipeline(VkShaderModule fragmen
     // any index sequence as a continuous strip, so the cube's faces were connected by fold-over
     // triangles with discontinuous UVs. The list topology is the only one the mesh formats ask for.
     configInfo.inputAssemblyInfo.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    m_topology = configInfo.inputAssemblyInfo.topology;
     configInfo.inputAssemblyInfo.primitiveRestartEnable = VK_FALSE;
 
     int width, height;

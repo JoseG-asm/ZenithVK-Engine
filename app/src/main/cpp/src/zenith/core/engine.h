@@ -38,6 +38,7 @@
 
 #include "graphics/renderer_config.h"
 #include "graphics/engine_config.h"
+#include "telemetry/telemetry.h"
 
 // glm
 #define GLM_FORCE_RADIANS
@@ -95,6 +96,9 @@ namespace ZenithVK::Core {
         void requestSurfaceResize(int width, int height);
         /// Effective scene published by the renderer, for the editor UI.
         [[nodiscard]] u32 getActiveScene() const;
+        /// Last telemetry snapshot published by the render thread. Safe from any thread; T2 owns the
+        /// JNI/CSV transport and reads this copy instead of touching renderer internals.
+        [[nodiscard]] Telemetry::TelemetrySnapshot getTelemetrySnapshot() const;
 
     private:
         std::unique_ptr<Application> m_applicationInstance;

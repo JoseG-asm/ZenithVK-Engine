@@ -91,6 +91,7 @@ bool ZenithVK::Graphics::Instance::checkValidationLayerSupport() {
 }
 
 void ZenithVK::Graphics::Instance::createInstance(bool requestValidation) {
+    m_validationRequested = requestValidation;
     auto& driver = Driver::GetDriver();
     /* get max version supported by device */
     if (const auto enumerateVersion = driver.m_globalFunctions.g_enumerateInstanceVersion) {
@@ -132,6 +133,7 @@ void ZenithVK::Graphics::Instance::createInstance(bool requestValidation) {
     }
     const u32 baseExtensionCount = static_cast<u32>(extensions.size());
     const bool layerAvailable = checkValidationLayerSupport();
+    m_validationLayerAvailable = layerAvailable;
     bool validationLayerEnabled = requestValidation && layerAvailable;
     // Definitive diagnostics: the build flag, the request and what the loader actually advertises. A
     // requested layer that is not packaged shows up here instead of silently degrading.
@@ -231,6 +233,8 @@ void ZenithVK::Graphics::Instance::createInstance(bool requestValidation) {
     if (debugUtilsEnabled) {
         setupDebugMessenger(debugCreateInfo);
     }
+    m_validationLayerEnabled = validationLayerEnabled;
+    m_synchronizationValidationEnabled = validationLayerEnabled && synchronizationExtension != nullptr;
     if (requestValidation) {
         const int priority = synchronizationExtension && m_debugMessenger != VK_NULL_HANDLE
                              ? ANDROID_LOG_INFO : ANDROID_LOG_WARN;

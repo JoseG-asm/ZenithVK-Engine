@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine.h"
+#include "telemetry/telemetry.h"
 
 namespace ZenithVK::Graphics {
     class Renderer;
@@ -26,6 +27,8 @@ namespace ZenithVK::Core {
         void onInitRenderer() override;
         void requestSurfaceResize(int width, int height);
         [[nodiscard]] u32 getActiveScene() const;
+        /// Copies the last native telemetry snapshot; the renderer remains the only writer.
+        [[nodiscard]] Telemetry::TelemetrySnapshot getTelemetrySnapshot() const;
         void onMainLoop() override;
         void onCleanup() override;
 

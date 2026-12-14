@@ -52,6 +52,7 @@ The arrows describe responsibilities and calls, not ownership or wall-clock timi
 | [Vulkan Memory, Staging, and Uploads](architecture/memory-and-uploads.md) | How does CPU data get into buffers or images, and when is the allocation or staging buffer safe to use or release? |
 | [Scene, Renderables, and Entities](architecture/scene-and-components.md) | How is the demo composed and drawn, and how does the typed entity path participate? |
 | [Transformations, Camera, and Projection](architecture/transforms-and-camera.md) | How do local coordinates become framebuffer coordinates, and how are the matrices produced? |
+| [Native Telemetry Contract](TELEMETRY.md) | Which runtime, rendering, scene and Vulkan values are published, where each comes from, and when a value is valid? |
 
 ### Reading routes
 
@@ -88,6 +89,7 @@ The arrows describe responsibilities and calls, not ownership or wall-clock timi
 | `Transform::getModelMatrix`, `UniformBuffer::updateCameraBuffer` | [transform.h](../app/src/main/cpp/src/zenith/core/components/transform.h#L14-L34), [shader.cpp](../app/src/main/cpp/src/zenith/graphics/pipelines/shader.cpp#L63-L111) | [Model transform](architecture/transforms-and-camera.md#model-transform) and [camera projection](architecture/transforms-and-camera.md#camera-projection-extent-and-pre-rotation) |
 | `CameraInput`, `CameraController`, `Renderer::onSticks`, `Scene::buildStressLayout` | [camera_input.h](../app/src/main/cpp/src/zenith/graphics/input/camera_input.h#L16-L53), [camera_controller.cpp](../app/src/main/cpp/src/zenith/graphics/camera/camera_controller.cpp#L14-L98), [renderer.cpp, stick forwarding](../app/src/main/cpp/src/zenith/graphics/renderer.cpp#L229-L244), [scene.cpp, stress framing](../app/src/main/cpp/src/zenith/core/components/scene.cpp#L896-L931) | [Joysticks and camera](architecture/engine-lifecycle-and-ownership.md#touch-input) and [camera projection](architecture/transforms-and-camera.md#camera-projection-extent-and-pre-rotation) |
 | `Benchmark::SetEnvironment`, `Benchmark::Mark`, `Benchmark::EndFrame` | [benchmark.h](../app/src/main/cpp/src/zenith/graphics/benchmark.h#L27-L50), [benchmark.cpp, frame accounting](../app/src/main/cpp/src/zenith/graphics/benchmark.cpp#L205-L229) | [Benchmark builds and measurement](BENCHMARKING.md) |
+| `TelemetrySnapshot`, `Publisher`, `Scene::GetLastFrameMetrics`, `Renderer::GetTelemetrySnapshot` | [telemetry_types.h](../app/src/main/cpp/src/zenith/telemetry/telemetry_types.h), [telemetry.h](../app/src/main/cpp/src/zenith/telemetry/telemetry.h), [scene.h](../app/src/main/cpp/src/zenith/core/components/scene.h), [renderer.cpp, telemetry builder](../app/src/main/cpp/src/zenith/graphics/renderer.cpp) | [Native telemetry contract](TELEMETRY.md) |
 
 ## Glossary
 

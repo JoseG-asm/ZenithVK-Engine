@@ -34,6 +34,7 @@ namespace ZenithVK::Graphics {
         struct MemoryBudget {
             VkDeviceSize heapUsage[VK_MAX_MEMORY_HEAPS]{};
             VkDeviceSize heapBudget[VK_MAX_MEMORY_HEAPS]{};
+            VkMemoryHeapFlags heapFlags[VK_MAX_MEMORY_HEAPS]{};
             u32 heapCount = 0;
         };
 

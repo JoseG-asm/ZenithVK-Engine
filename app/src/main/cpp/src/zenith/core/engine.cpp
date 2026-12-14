@@ -30,6 +30,11 @@ void ZenithVK::Core::Engine::requestSurfaceResize(int width, int height) {
     m_applicationInstance->requestSurfaceResize(width, height);
 }
 
+ZenithVK::Telemetry::TelemetrySnapshot ZenithVK::Core::Engine::getTelemetrySnapshot() const {
+    return m_applicationInstance != nullptr
+            ? m_applicationInstance->getTelemetrySnapshot() : Telemetry::TelemetrySnapshot{};
+}
+
 u32 ZenithVK::Core::Engine::getActiveScene() const {
     return m_applicationInstance->getActiveScene();
 }ZenithVK::Core::Engine::~Engine() {

@@ -22,6 +22,11 @@ u32 ZenithVK::Core::Application::getActiveScene() const {
     return m_renderer != nullptr ? m_renderer->getActiveScene() : 0u;
 }
 
+ZenithVK::Telemetry::TelemetrySnapshot ZenithVK::Core::Application::getTelemetrySnapshot() const {
+    return m_renderer != nullptr
+            ? m_renderer->GetTelemetrySnapshot() : Telemetry::TelemetrySnapshot{};
+}
+
 void ZenithVK::Core::Application::onMainLoop() {
     m_renderer->renderer();
 }

@@ -138,6 +138,11 @@ set(ZENITH_SOURCES
         src/zenith/graphics/benchmark.cpp
         src/zenith/graphics/benchmark.h
 
+        # telemetry (native contract and snapshot publisher)
+        src/zenith/telemetry/telemetry.cpp
+        src/zenith/telemetry/telemetry.h
+        src/zenith/telemetry/telemetry_types.h
+
         # jni methods
         native-lib.cpp
 )

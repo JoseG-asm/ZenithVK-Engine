@@ -5,6 +5,7 @@
 #include "graphics/pipelines/shader.h"
 #include "graphics/engine_config.h"
 #include "graphics/synchronization/retirement_queue.h"
+#include "telemetry/telemetry_types.h"
 
 #include <atomic>
 #include <deque>
@@ -100,6 +101,12 @@ namespace ZenithVK::Graphics {
             m_frameDeltaTime = deltaTime;
         }
 
+        /// Counters and CPU spans for the last frame whose presentation was accepted. Unavailable
+        /// until this scene presents once, so a freshly built scene never reports the old content.
+        [[nodiscard]] Telemetry::Metric<Telemetry::FrameMetrics> GetLastFrameMetrics() const noexcept {
+            return {m_lastFrameMetrics, m_hasLastFrameMetrics};
+        }
+
     private:
         struct PresentFence {
             VkFence handle = VK_NULL_HANDLE;
@@ -176,6 +183,11 @@ namespace ZenithVK::Graphics {
         u32 m_cachedGroups = 0;
         u32 m_cachedDescriptorBinds = 0;
         u32 m_cachedBufferBinds = 0;
+        u32 m_cachedTriangles = 0;
+        // Filled while a frame is prepared; committed only after its present is accepted.
+        Telemetry::FrameMetrics m_pendingFrameMetrics{};
+        Telemetry::FrameMetrics m_lastFrameMetrics{};
+        bool m_hasLastFrameMetrics = false;
 
         // Opt-in churn stress: meshes kept alive for a few frames, then released through the
         // retirement queue. Empty in the default configuration.

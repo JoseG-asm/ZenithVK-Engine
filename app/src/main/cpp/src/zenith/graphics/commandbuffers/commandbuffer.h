@@ -48,6 +48,25 @@ namespace ZenithVK::Graphics {
         void collectGpuTime(u32 imageIndex);
         void invalidatePrimaries() noexcept;
 
+        /// Result of the last timestamp readback. `available` is false when the build disables GPU
+        /// timing, the query pool could not be created, or the most recent readback did not succeed.
+        struct GpuTimingSample {
+            double milliseconds = 0.0;
+            bool available = false;
+        };
+
+        [[nodiscard]] GpuTimingSample GetLastGpuTiming() const noexcept;
+        [[nodiscard]] bool HasGpuTiming() const noexcept;
+        /// True when the telemetry build option is on; HasGpuTiming() additionally requires a valid
+        /// query pool, so Unsupported and Disabled remain distinguishable.
+        [[nodiscard]] static constexpr bool IsGpuTimingCompiled() noexcept {
+#if ZENITHVK_GPU_TIMING
+            return true;
+#else
+            return false;
+#endif
+        }
+
         // single command shot
         VkCommandBuffer beginSingleTimeCommands();
         /// `submitMs` and `waitMs` optionally receive the host cost of the queue submission and of the fence wait, which the benchmark build uses to separate the synchronous upload phases.
@@ -87,6 +106,9 @@ namespace ZenithVK::Graphics {
         u32 m_gpuSampleCount = 0;
         bool m_gpuFirstSampleLogged = false;
         bool m_gpuReadbackFailureLogged = false;
+        // Published to telemetry only after a successful readback of this image's timestamp pair.
+        double m_lastGpuTimeMs = 0.0;
+        bool m_lastGpuTimeValid = false;
 #endif
 
         // functions

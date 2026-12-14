@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <functional>
 
 namespace {
@@ -91,16 +92,201 @@ void ZenithVK::Graphics::Renderer::initialize() {
     createSwapchainResources(m_scenes.Active());
 }
 
-void ZenithVK::Graphics::Renderer::logMemoryBudget() const {
-    // memory_budget is queried at startup and once per report interval, never per frame.
+void ZenithVK::Graphics::Renderer::logMemoryBudget() {
+    // memory_budget is queried at startup and once per report interval, never per frame. The result
+    // is cached for telemetry so publication never adds a Vulkan call.
     Device::MemoryBudget budget{};
-    if (!m_vulkanDeviceInstance->TryGetMemoryBudget(budget)) return;
-    for (u32 heap = 0; heap < budget.heapCount; ++heap) {
+    const bool available = m_vulkanDeviceInstance != nullptr &&
+            m_vulkanDeviceInstance->TryGetMemoryBudget(budget);
+    m_memoryInfo = {};
+    m_memoryInfoAvailable = available;
+    if (!available) return;
+    const u32 heapCount = std::min<u32>(budget.heapCount,
+                                        static_cast<u32>(m_memoryInfo.heapUsage.size()));
+    m_memoryInfo.heapCount = heapCount;
+    for (u32 heap = 0; heap < heapCount; ++heap) {
+        m_memoryInfo.heapUsage[heap] = static_cast<u64>(budget.heapUsage[heap]);
+        m_memoryInfo.heapBudget[heap] = static_cast<u64>(budget.heapBudget[heap]);
+        m_memoryInfo.heapFlags[heap] = static_cast<u32>(budget.heapFlags[heap]);
+        m_memoryInfo.totalUsage += m_memoryInfo.heapUsage[heap];
+        m_memoryInfo.totalBudget += m_memoryInfo.heapBudget[heap];
         __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
                             "Memory budget heap[%u]: usage=%.1f MiB budget=%.1f MiB", heap,
                             static_cast<double>(budget.heapUsage[heap]) / (1024.0 * 1024.0),
                             static_cast<double>(budget.heapBudget[heap]) / (1024.0 * 1024.0));
     }
+}
+
+void ZenithVK::Graphics::Renderer::recordFrameTiming(
+        std::chrono::steady_clock::time_point presentedAt) noexcept {
+    if (m_hasPresentedAt) {
+        const double interval = std::chrono::duration<double, std::milli>(
+                presentedAt - m_lastPresentedAt).count();
+        m_timing.lastIntervalMs = interval;
+        if (m_timing.intervalCount == TimingWindow::CAPACITY) {
+            m_timing.intervalSum -= m_timing.intervals[m_timing.intervalNext];
+        } else {
+            ++m_timing.intervalCount;
+        }
+        m_timing.intervals[m_timing.intervalNext] = interval;
+        m_timing.intervalSum += interval;
+        m_timing.intervalNext = (m_timing.intervalNext + 1u) % TimingWindow::CAPACITY;
+    }
+    m_hasPresentedAt = true;
+    m_lastPresentedAt = presentedAt;
+}
+
+void ZenithVK::Graphics::Renderer::maybePublishTelemetry() noexcept {
+    publishTelemetry(false);
+}
+
+void ZenithVK::Graphics::Renderer::publishTelemetry(bool force) noexcept {
+    const auto now = std::chrono::steady_clock::now();
+    if (!force && !m_telemetryPublisher.IsDue(now)) return;
+    m_telemetryPublisher.Publish(buildTelemetrySnapshot(), now);
+}
+
+ZenithVK::Telemetry::TelemetrySnapshot
+ZenithVK::Graphics::Renderer::buildTelemetrySnapshot() const noexcept {
+    Telemetry::TelemetrySnapshot snapshot;
+    snapshot.lifecycle = m_lifecycle;
+    snapshot.scene.activeSceneId = static_cast<u32>(m_scenes.Active());
+    snapshot.scene.stressObjects = m_config.stressScene.objectCount;
+    snapshot.scene.stressDynamic = m_config.stressScene.dynamic;
+    snapshot.scene.stressChurn = m_config.stressScene.churn;
+    snapshot.scene.instancingRequested = m_config.renderer.requested.instancing;
+    snapshot.cumulative.presentedFrames = m_presentedFrames;
+    snapshot.cumulative.failedFrames = m_failedFrames;
+    snapshot.cumulative.swapchainRecreations = m_swapchainRecreations;
+    snapshot.cumulative.sceneSwitches = m_sceneSwitches;
+    snapshot.cumulative.sceneSwitchFailures = m_sceneSwitchFailures;
+    snapshot.cumulative.sceneSwitchRejections = m_sceneSwitchRejections;
+    snapshot.uptimeSeconds = {std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - m_startedAt).count(), true};
+
+    if (m_timing.intervalCount > 0) {
+        const double average = m_timing.intervalSum / static_cast<double>(m_timing.intervalCount);
+        snapshot.frameIntervalMs = {m_timing.lastIntervalMs, true};
+        snapshot.averageFrameIntervalMs = {average, true};
+        if (average > 0.0) snapshot.fps = {1000.0 / average, true};
+    }
+    if (m_vulkanCommandBufferInstance != nullptr) {
+        const CommandBuffer::GpuTimingSample sample =
+                m_vulkanCommandBufferInstance->GetLastGpuTiming();
+        snapshot.gpuFrameMs = {sample.milliseconds, sample.available};
+    }
+    if (m_scene != nullptr) {
+        snapshot.frame = m_scene->GetLastFrameMetrics();
+    }
+
+    if (m_vulkanSwapchainInstance != nullptr) {
+        const auto& details = m_vulkanSwapchainInstance->GetSwapchainDetails();
+        Telemetry::SurfaceInfo surface;
+        surface.format = details.format.format;
+        surface.colorSpace = details.format.colorSpace;
+        surface.extentWidth = details.extent.width;
+        surface.extentHeight = details.extent.height;
+        surface.displayWidth = details.displayExtent.width;
+        surface.displayHeight = details.displayExtent.height;
+        surface.preTransform = static_cast<u32>(details.preTransform);
+        surface.compositeAlpha = static_cast<u32>(details.compositeAlpha);
+        surface.imageCount = details.imageCount;
+        snapshot.surface = {surface, true};
+    }
+
+    if (m_vulkanSwapchainInstance != nullptr && m_scene != nullptr) {
+        const auto& requested = m_config.renderer.requested;
+        Telemetry::GraphicsSettings settings;
+        settings.requestedPresentMode = static_cast<u32>(requested.presentMode);
+        settings.requestedSwapchainImages = requested.swapchainImages;
+        settings.requestedMaxSamples = requested.maxSamples;
+        settings.requestedSampleShading = requested.sampleShading;
+        settings.requestedAnisotropicFiltering = requested.anisotropicFiltering;
+        settings.requestedMaxAnisotropy = requested.maxAnisotropy;
+        settings.requestedFramesInFlight = requested.maxFramesInFlight;
+        settings.requestedMaxPresentsInFlight = requested.maxPresentsInFlight;
+        settings.requestedInstancing = requested.instancing;
+        settings.presentMode = static_cast<u32>(m_negotiated.presentMode);
+        settings.swapchainImages = m_negotiated.swapchainImages;
+        settings.samples = static_cast<u32>(m_negotiated.samples);
+        settings.sampleShading = m_negotiated.sampleShading;
+        settings.anisotropicFiltering = m_negotiated.anisotropicFiltering;
+        settings.maxAnisotropy = m_negotiated.maxAnisotropy;
+        settings.framesInFlight = m_negotiated.framesInFlight;
+        settings.maxPresentsInFlight = m_negotiated.maxPresentsInFlight;
+        settings.pipelineTopology = m_vulkanPipelineInstance != nullptr
+                ? static_cast<u32>(m_vulkanPipelineInstance->GetTopology()) : 0u;
+        snapshot.graphics = {settings, true};
+    }
+
+    snapshot.memory = {m_memoryInfo,
+                       m_memoryInfoAvailable && m_vulkanDeviceInstance != nullptr};
+
+    if (m_vulkanInstance != nullptr) {
+        Telemetry::VulkanInfo info;
+        info.apiVersion = m_vulkanInstance->GetApiVersion();
+        info.surfaceMaintenanceKHR = m_vulkanInstance->HasSurfaceMaintenanceKHR();
+        info.surfaceMaintenanceEXT = m_vulkanInstance->HasSurfaceMaintenanceEXT();
+        info.properties2Extension = m_vulkanInstance->HasProperties2Extension();
+        info.validationRequested = m_vulkanInstance->IsValidationRequested();
+        info.validationLayerAvailable = m_vulkanInstance->IsValidationLayerAvailable();
+        info.validationLayerEnabled = m_vulkanInstance->IsValidationLayerEnabled();
+        info.debugMessengerActive = m_vulkanInstance->IsDebugMessengerActive();
+        info.synchronizationValidationEnabled =
+                m_vulkanInstance->IsSynchronizationValidationEnabled();
+
+        if (m_vulkanPhysicalDeviceInstance != nullptr) {
+            const VkPhysicalDeviceProperties& properties =
+                    m_vulkanPhysicalDeviceInstance->GetProperties();
+            info.deviceApiVersion = properties.apiVersion;
+            info.vendorId = properties.vendorID;
+            info.deviceId = properties.deviceID;
+            info.deviceType = properties.deviceType;
+            info.timestampPeriod = properties.limits.timestampPeriod;
+            std::memcpy(info.deviceName, properties.deviceName, sizeof(info.deviceName));
+            info.timestampValidBits = m_vulkanPhysicalDeviceInstance->GetTimestampValidBits();
+        }
+
+        if (m_vulkanPhysicalDeviceInstance != nullptr && m_vulkanDeviceInstance != nullptr) {
+            const auto& physicalFeatures =
+                    m_vulkanPhysicalDeviceInstance->GetPhysicalDeviceFeatures();
+            const auto& enabledFeatures = m_vulkanDeviceInstance->GetEnabledFeatures();
+            info.timelineSemaphores = Telemetry::ClassifyFeature(
+                    m_vulkanPhysicalDeviceInstance->HasTimelineSemaphores(),
+                    m_vulkanDeviceInstance->HasTimelineSemaphores());
+            info.presentWait = Telemetry::ClassifyFeature(
+                    m_vulkanPhysicalDeviceInstance->HasPresentWait(),
+                    m_vulkanDeviceInstance->HasPresentWait());
+            info.presentFences = Telemetry::ClassifyFeature(
+                    m_vulkanPhysicalDeviceInstance->GetPresentFenceExtension() != nullptr,
+                    m_vulkanDeviceInstance->HasPresentFences());
+            info.memoryBudget = Telemetry::ClassifyFeature(
+                    m_vulkanPhysicalDeviceInstance->HasMemoryBudget(),
+                    m_vulkanDeviceInstance->HasMemoryBudget());
+            info.synchronization2 = Telemetry::ClassifyFeature(
+                    m_vulkanPhysicalDeviceInstance->HasSynchronization2(),
+                    m_vulkanDeviceInstance->HasSynchronization2());
+            info.sampleRateShading = Telemetry::ClassifyFeature(
+                    physicalFeatures.sampleRateShading == VK_TRUE,
+                    enabledFeatures.sampleRateShading == VK_TRUE);
+            info.samplerAnisotropy = Telemetry::ClassifyFeature(
+                    physicalFeatures.samplerAnisotropy == VK_TRUE,
+                    enabledFeatures.samplerAnisotropy == VK_TRUE);
+            const bool timingSupported = CommandBuffer::IsGpuTimingCompiled() &&
+                    info.timestampValidBits > 0;
+            const bool timingEnabled = timingSupported &&
+                    m_vulkanCommandBufferInstance != nullptr &&
+                    m_vulkanCommandBufferInstance->HasGpuTiming();
+            info.gpuTiming = Telemetry::ClassifyFeature(timingSupported, timingEnabled);
+        }
+        snapshot.vulkan = {info, true};
+    }
+    return snapshot;
+}
+
+ZenithVK::Telemetry::TelemetrySnapshot
+ZenithVK::Graphics::Renderer::GetTelemetrySnapshot() const noexcept {
+    return m_telemetryPublisher.Read();
 }
 
 std::unique_ptr<ZenithVK::Graphics::Scene> ZenithVK::Graphics::Renderer::createSceneContent(
@@ -224,6 +410,7 @@ bool ZenithVK::Graphics::Renderer::recreateSwapchain(SceneId scene) {
                             "Swapchain recreated scene=%u waitSubmit=%.1f ms waitPresent=%.1f ms "
                             "rebuild=%.1f ms",
                             static_cast<unsigned>(scene), waitMs, presentMs, rebuildMs);
+        publishTelemetry(true);
         return true;
     } catch (const std::exception& error) {
         __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Swapchain recreation failed: %s", error.what());
@@ -304,16 +491,34 @@ void ZenithVK::Graphics::Renderer::renderer() {
     g_frameTime.store(0.0f, std::memory_order_relaxed);
     m_running.store(true);
     m_renderThread = std::thread([this] {
+        m_lifecycle = Telemetry::LifecycleState::Starting;
+        publishTelemetry(true);
         try {
             if (m_running.load()) initialize();
-            if (m_running.load()) runFrames();
+            if (m_running.load()) {
+                m_lifecycle = Telemetry::LifecycleState::Running;
+                publishTelemetry(true);
+                runFrames();
+            }
         } catch (const std::exception& error) {
+            m_runtimeFailed = true;
+            m_lifecycle = Telemetry::LifecycleState::Failed;
+            publishTelemetry(true);
             __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Renderer failed: %s", error.what());
         } catch (...) {
+            m_runtimeFailed = true;
+            m_lifecycle = Telemetry::LifecycleState::Failed;
+            publishTelemetry(true);
             __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Renderer failed: unknown exception");
         }
         g_frameTime.store(0.0f, std::memory_order_relaxed);
+        m_lifecycle = Telemetry::LifecycleState::Stopping;
+        publishTelemetry(true);
         releaseResources();
+        // The final snapshot deliberately clears every source: no stale counters survive teardown.
+        m_lifecycle = m_runtimeFailed ? Telemetry::LifecycleState::Failed
+                                      : Telemetry::LifecycleState::Stopped;
+        publishTelemetry(true);
         m_running.store(false);
     });
 }
@@ -385,6 +590,9 @@ void ZenithVK::Graphics::Renderer::runFrames() {
         }
     };
     while (m_running.load()) {
+        // Periodic publication is rate-limited inside the publisher; this call is one clock read per
+        // frame and never builds or copies a snapshot unless the interval elapsed.
+        maybePublishTelemetry();
         // Safe point: a switch is only applied between frames. Everything submitted earlier is retired
         // first, so the scene and its descriptors cannot be replaced under an in-flight submission.
         SceneId requestedScene = SceneId::Scene1;
@@ -403,6 +611,8 @@ void ZenithVK::Graphics::Renderer::runFrames() {
                                     "reason=present fences unavailable latency=%.1f ms",
                                     static_cast<unsigned>(requestedScene), static_cast<unsigned>(activeScene),
                                     latencyMs);
+                ++m_sceneSwitchRejections;
+                publishTelemetry(true);
             } else {
                 const auto switchStart = Clock::now();
                 if (!rebuildSceneContent(requestedScene)) {
@@ -413,9 +623,12 @@ void ZenithVK::Graphics::Renderer::runFrames() {
                                         "reason=content rebuild latency=%.1f ms elapsed=%.1f ms",
                                         static_cast<unsigned>(requestedScene),
                                         static_cast<unsigned>(activeScene), latencyMs, failedMs);
+                    ++m_sceneSwitchFailures;
+                    publishTelemetry(true);
                     // The old scene and the current generation are still intact; keep rendering them.
                     continue;
                 }
+                ++m_sceneSwitches;
                 m_scenes.SetActive(requestedScene);
                 m_switchCompletedAt = Clock::now();
                 m_logFirstFrameAfterSwitch = true;
@@ -431,6 +644,7 @@ void ZenithVK::Graphics::Renderer::runFrames() {
                                     requestedScene == SceneId::Stress
                                             ? m_config.stressScene.objectCount : 0u,
                                     static_cast<unsigned long long>(m_swapchainRecreations));
+                publishTelemetry(true);
                 continue;
             }
         }
@@ -479,6 +693,7 @@ void ZenithVK::Graphics::Renderer::runFrames() {
                                 static_cast<unsigned>(m_scenes.Active()), firstFrameMs);
         }
         if (frameResult == VK_TIMEOUT || frameResult == VK_NOT_READY) continue;
+        if (frameResult != VK_SUCCESS && frameResult != VK_SUBOPTIMAL_KHR) ++m_failedFrames;
         if (frameResult == VK_ERROR_SURFACE_LOST_KHR) {
             __android_log_print(ANDROID_LOG_WARN, Util::VULKAN_LOG_TAG,
                                 "Render loop stopped after surface loss; the Surface lifecycle owns recovery");
@@ -492,14 +707,21 @@ void ZenithVK::Graphics::Renderer::runFrames() {
             continue;
         }
         if (frameResult == VK_ERROR_DEVICE_LOST) {
+            m_runtimeFailed = true;
             __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG,
                                 "Render loop stopped after device loss; no further submissions are issued");
             break;
         }
         if (frameResult != VK_SUCCESS && frameResult != VK_SUBOPTIMAL_KHR) {
+            m_runtimeFailed = true;
             __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG, "Render loop stopped after a frame failure");
             break;
         }
+
+        // Only an accepted presentation updates the presentation interval. CPU preparation and
+        // recording are collected by Scene and never labeled as the frame interval.
+        ++m_presentedFrames;
+        recordFrameTiming(Clock::now());
 
         // Android may only publish the surface's final image-count range after the first present, so
         // one full capability comparison runs once instead of relying on the extent-gated poll.

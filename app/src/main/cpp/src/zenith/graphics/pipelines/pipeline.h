@@ -39,6 +39,9 @@ namespace ZenithVK::Graphics {
 
         [[nodiscard]] bool IsSampleShadingEnabled() const noexcept { return m_sampleShadingEnabled; }
 
+        /// Topology fixed at pipeline creation; telemetry derives triangle counts from it.
+        [[nodiscard]] VkPrimitiveTopology GetTopology() const noexcept { return m_topology; }
+
         VkPipelineLayout& GetPipelineLayout() {
             return m_vulkanPipelineLayout;
         }
@@ -53,6 +56,7 @@ namespace ZenithVK::Graphics {
         // requested renderer preferences for the sample-shading negotiation
         RendererConfig::Requested m_config;
         bool m_sampleShadingEnabled = false;
+        VkPrimitiveTopology m_topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         // Stride of instance binding 1, derived from minUniformBufferOffsetAlignment.
         u32 m_instanceStride = 64;
 

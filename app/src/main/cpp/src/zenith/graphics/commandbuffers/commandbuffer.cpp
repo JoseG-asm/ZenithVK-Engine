@@ -213,12 +213,16 @@ void ZenithVK::Graphics::CommandBuffer::end(u32 imageIndex) {
 
 void ZenithVK::Graphics::CommandBuffer::collectGpuTime(u32 imageIndex) {
 #if ZENITHVK_GPU_TIMING
-    if (!m_timestampPool) return;
+    if (!m_timestampPool) {
+        m_lastGpuTimeValid = false;
+        return;
+    }
 
     u64 ticks[2]{};
     const VkResult result = m_getQueryPoolResults(m_vulkanDevice->GetDevice(), m_timestampPool,
             2 * imageIndex, 2, sizeof(ticks), ticks, sizeof(u64), VK_QUERY_RESULT_64_BIT);
     if (result != VK_SUCCESS) {
+        m_lastGpuTimeValid = false;
         // The fence wait should make the range available; this avoids VK_QUERY_RESULT_WAIT_BIT,
         // which would stall the host on a missing result instead of skipping one sample.
         if (!m_gpuReadbackFailureLogged) {
@@ -231,10 +235,16 @@ void ZenithVK::Graphics::CommandBuffer::collectGpuTime(u32 imageIndex) {
     }
 
     const u32 bits = m_vulkanDevice->GetTimestampValidBits();
+    if (bits == 0) {
+        m_lastGpuTimeValid = false;
+        return;
+    }
     const u64 mask = bits >= 64 ? std::numeric_limits<u64>::max() : (u64{1} << bits) - 1;
     const u64 elapsed = (ticks[1] - ticks[0]) & mask;
     const double ms = static_cast<double>(elapsed) *
                       m_vulkanDevice->GetProperties().limits.timestampPeriod / 1e6;
+    m_lastGpuTimeMs = ms;
+    m_lastGpuTimeValid = true;
 
     if (!m_gpuFirstSampleLogged) {
         m_gpuFirstSampleLogged = true;
@@ -256,6 +266,23 @@ void ZenithVK::Graphics::CommandBuffer::collectGpuTime(u32 imageIndex) {
     }
 #else
     (void) imageIndex;
+#endif
+}
+
+ZenithVK::Graphics::CommandBuffer::GpuTimingSample
+ZenithVK::Graphics::CommandBuffer::GetLastGpuTiming() const noexcept {
+#if ZENITHVK_GPU_TIMING
+    return {m_lastGpuTimeMs, m_lastGpuTimeValid};
+#else
+    return {};
+#endif
+}
+
+bool ZenithVK::Graphics::CommandBuffer::HasGpuTiming() const noexcept {
+#if ZENITHVK_GPU_TIMING
+    return m_timestampPool != VK_NULL_HANDLE;
+#else
+    return false;
 #endif
 }
 

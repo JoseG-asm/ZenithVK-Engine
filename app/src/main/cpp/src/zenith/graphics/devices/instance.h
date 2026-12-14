@@ -20,6 +20,14 @@ namespace ZenithVK::Graphics {
         bool HasProperties2Extension() const { return m_properties2Extension; }
         u32 GetApiVersion() const { return m_apiVersion; }
 
+        // Diagnostics state for telemetry: requested is the build configuration, available is what the
+        // loader advertises, enabled is what vkCreateInstance accepted after any fallback.
+        bool IsValidationRequested() const noexcept { return m_validationRequested; }
+        bool IsValidationLayerAvailable() const noexcept { return m_validationLayerAvailable; }
+        bool IsValidationLayerEnabled() const noexcept { return m_validationLayerEnabled; }
+        bool IsDebugMessengerActive() const noexcept { return m_debugMessenger != VK_NULL_HANDLE; }
+        bool IsSynchronizationValidationEnabled() const noexcept { return m_synchronizationValidationEnabled; }
+
         struct DebugCallback {
             /* debug messenger callback if validation layers will be used */
             static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
@@ -40,6 +48,10 @@ namespace ZenithVK::Graphics {
         bool m_surfaceMaintenanceKHR = false;
         bool m_surfaceMaintenanceEXT = false;
         bool m_properties2Extension = false;
+        bool m_validationRequested = false;
+        bool m_validationLayerAvailable = false;
+        bool m_validationLayerEnabled = false;
+        bool m_synchronizationValidationEnabled = false;
 
         /* debug messenger handle if u will use validation layers */
         VkDebugUtilsMessengerEXT m_debugMessenger{VK_NULL_HANDLE};

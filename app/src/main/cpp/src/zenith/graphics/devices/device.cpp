@@ -91,6 +91,7 @@ bool ZenithVK::Graphics::Device::TryGetMemoryBudget(MemoryBudget& budget) const 
     for (u32 i = 0; i < budget.heapCount && i < VK_MAX_MEMORY_HEAPS; ++i) {
         budget.heapUsage[i] = properties.heapUsage[i];
         budget.heapBudget[i] = properties.heapBudget[i];
+        budget.heapFlags[i] = memory.memoryProperties.memoryHeaps[i].flags;
     }
     return true;
 }

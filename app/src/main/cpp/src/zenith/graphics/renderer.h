@@ -5,7 +5,9 @@
 #include "graphics/engine_config.h"
 #include "graphics/scene_manager.h"
 #include "graphics/input/camera_input.h"
+#include "telemetry/telemetry.h"
 
+#include <array>
 #include <atomic>
 
 // forward declarations
@@ -49,7 +51,23 @@ namespace ZenithVK::Graphics {
         /// frame boundary. Unknown ids are ignored.
         void requestScene(u32 sceneId) noexcept;
 
+        /// Last telemetry snapshot published by the render thread. Safe from any thread; the returned
+        /// value is a copy. Before the first publication the snapshot reports Starting with every
+        /// source unavailable.
+        [[nodiscard]] Telemetry::TelemetrySnapshot GetTelemetrySnapshot() const noexcept;
+
     private:
+        /// Fixed-window presentation timing. Intervals are measured between accepted presentations;
+        /// CPU prep/record spans live in FrameMetrics and are never mixed with the interval.
+        struct TimingWindow {
+            static constexpr u32 CAPACITY = 120;
+            std::array<double, CAPACITY> intervals{};
+            u32 intervalCount = 0;
+            u32 intervalNext = 0;
+            double intervalSum = 0.0;
+            double lastIntervalMs = 0.0;
+        };
+
         void initialize();
         bool createSwapchainResources(SceneId sceneId);
         // Builds only the scene content against the existing generation, or null on failure.
@@ -57,7 +75,11 @@ namespace ZenithVK::Graphics {
                                                   DescriptorSet* descriptors, Swapchain* swapchain,
                                                   CommandBuffer* commandBuffers);
         bool rebuildSceneContent(SceneId sceneId);
-        void logMemoryBudget() const;
+        void logMemoryBudget();
+        void recordFrameTiming(std::chrono::steady_clock::time_point presentedAt) noexcept;
+        void maybePublishTelemetry() noexcept;
+        void publishTelemetry(bool force) noexcept;
+        [[nodiscard]] Telemetry::TelemetrySnapshot buildTelemetrySnapshot() const noexcept;
         bool recreateSwapchain();
         bool recreateSwapchain(SceneId scene);
         bool swapchainNeedsRecreation(bool& fullQuery);
@@ -101,6 +123,23 @@ namespace ZenithVK::Graphics {
 
         // Stick offsets are produced on the UI thread and consumed by the render thread.
         CameraInput m_cameraInput;
+
+        // Telemetry: sources stay on the render thread; only the published copy is shared. The render
+        // thread builds a snapshot at most every Publisher::PUBLISH_INTERVAL and on state changes.
+        Telemetry::Publisher m_telemetryPublisher;
+        Telemetry::LifecycleState m_lifecycle = Telemetry::LifecycleState::Starting;
+        Telemetry::MemoryInfo m_memoryInfo{};
+        bool m_memoryInfoAvailable = false;
+        const std::chrono::steady_clock::time_point m_startedAt = std::chrono::steady_clock::now();
+        TimingWindow m_timing;
+        std::chrono::steady_clock::time_point m_lastPresentedAt{};
+        bool m_hasPresentedAt = false;
+        u64 m_presentedFrames = 0;
+        u64 m_failedFrames = 0;
+        u64 m_sceneSwitches = 0;
+        u64 m_sceneSwitchFailures = 0;
+        u64 m_sceneSwitchRejections = 0;
+        bool m_runtimeFailed = false;
 
     };
 }
