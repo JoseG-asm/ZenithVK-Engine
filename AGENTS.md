@@ -41,6 +41,14 @@
 - Builds, device tests and shader compilation remain the developer's responsibility; never claim a build or runtime result that was not observed.
 - Include regenerated SPIR-V artifacts in the same commit as the GLSL that produced them.
 
+## Branching and integration
+
+- `main` is the integrated, most recent base of the project. New branches start from an updated `main`.
+- Branches represent large scopes, not individual tasks. Small fixes land on the development branch that owns the scope.
+- After approval and validation, integrate finished branches into `main`, preferring fast-forward when the history allows it.
+- Never reuse an old branch as the base of new work without verifying that it contains the current `main`.
+- Merge, push, rebase and branch deletion still require explicit authorization.
+
 ## Documentation
 
 - Update only affected architecture chapters, diagrams, links, code excerpts, contracts and math; retain technical depth and verify consistency with implementation.
