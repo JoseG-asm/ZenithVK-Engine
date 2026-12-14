@@ -43,11 +43,15 @@
 
 ## Branching and integration
 
-- `main` is the integrated, most recent base of the project. New branches start from an updated `main`.
-- Branches represent large scopes, not individual tasks. Small fixes land on the development branch that owns the scope.
-- After approval and validation, integrate finished branches into `main`, preferring fast-forward when the history allows it.
-- Never reuse an old branch as the base of new work without verifying that it contains the current `main`.
-- Merge, push, rebase and branch deletion still require explicit authorization.
+- The repository has two permanent branches: `main` is the stable, integrated, validated version; `development` is the active development line for every engine subsystem.
+- All day-to-day work happens on `development`. Do not create separate branches per feature, fix or subsystem.
+- Keep commits atomic with Conventional Commit messages in English.
+- After the initial consolidation, `main` receives changes only through approved Pull Requests.
+- Integrate Pull Requests with merge commits so every individual commit is preserved.
+- Synchronize `development` with `main` after every integration.
+- Temporary branches are allowed only for high-risk experiments and require explicit authorization.
+- Push, merge, rebase and branch deletion require explicit authorization. Never force-push.
+- Historical branches remain until cleanup is explicitly authorized.
 
 ## Documentation
 
