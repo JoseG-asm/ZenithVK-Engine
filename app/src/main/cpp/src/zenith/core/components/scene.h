@@ -80,6 +80,11 @@ namespace ZenithVK::Graphics {
             return m_framesInFlight;
         }
 
+        /// Camera pose, preserved across surface-driven generation rebuilds.
+        [[nodiscard]] glm::vec3 GetCameraPosition() const;
+        [[nodiscard]] glm::vec3 GetCameraForward() const;
+        void SetCameraPose(glm::vec3 position, glm::vec3 forward);
+
         /// Effective pacing target: zero when pacing is off or present wait is unavailable.
         [[nodiscard]] u32 GetMaxPresentsInFlight() const noexcept {
             return m_maxPresentsInFlight;

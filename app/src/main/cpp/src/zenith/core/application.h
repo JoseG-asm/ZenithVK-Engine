@@ -24,6 +24,8 @@ namespace ZenithVK::Core {
         ~Application() override;
 
         void onInitRenderer() override;
+        void requestSurfaceResize(int width, int height);
+        [[nodiscard]] u32 getActiveScene() const;
         void onMainLoop() override;
         void onCleanup() override;
 

@@ -42,8 +42,13 @@ Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_onSurfaceChanged
         return;
     }
 
-    g_engine.reset();
     if (width <= 0 || height <= 0) {
+        return;
+    }
+    if (g_engine) {
+        // Extent changed while the surface lives: keep the engine, its scene and its camera. The render
+        // thread rebuilds the swapchain-dependent resources at a frame boundary.
+        g_engine->requestSurfaceResize(width, height);
         return;
     }
 
@@ -136,6 +141,13 @@ Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_switchScene(JNIE
                                                                            jint sceneId) {
     // Any thread: the renderer only stores the request and applies it at a frame boundary.
     if (g_engine) g_engine->requestScene(static_cast<u32>(sceneId));
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_mcdev_zenithengine_ui_activities_ZenithBackendActivity_getActiveScene(JNIEnv *env,
+                                                                               jobject thiz) {
+    return g_engine ? static_cast<jint>(g_engine->getActiveScene()) : 0;
 }
 
 extern "C"

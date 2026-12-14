@@ -91,6 +91,10 @@ namespace ZenithVK::Core {
 
         /// Requests a runtime scene switch (0 = original demo, 1 = stress scene).
         void requestScene(u32 sceneId);
+        /// Forwards an extent change to the renderer without rebuilding the engine.
+        void requestSurfaceResize(int width, int height);
+        /// Effective scene published by the renderer, for the editor UI.
+        [[nodiscard]] u32 getActiveScene() const;
 
     private:
         std::unique_ptr<Application> m_applicationInstance;

@@ -14,6 +14,14 @@ void ZenithVK::Core::Application::onInitRenderer() {
     m_renderer = std::make_unique<Graphics::Renderer>(m_androidNativeWindow, m_assetDirectory, m_config);
 }
 
+void ZenithVK::Core::Application::requestSurfaceResize(int width, int height) {
+    if (m_renderer != nullptr) m_renderer->requestSurfaceResize(width, height);
+}
+
+u32 ZenithVK::Core::Application::getActiveScene() const {
+    return m_renderer != nullptr ? m_renderer->getActiveScene() : 0u;
+}
+
 void ZenithVK::Core::Application::onMainLoop() {
     m_renderer->renderer();
 }

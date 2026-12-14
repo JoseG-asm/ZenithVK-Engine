@@ -176,6 +176,7 @@ bool ZenithVK::Graphics::Renderer::createSwapchainResources(SceneId sceneId) {
     m_descriptorSetsInstance = std::move(descriptors);
     m_vulkanCommandBufferInstance = std::move(commandBuffers);
     m_vulkanSwapchainInstance = std::move(swapchain);
+    m_lastSurfaceExtent = extent;
     ++m_swapchainRecreations;
     const double commitMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - buildStart).count() - sceneResourcesMs;
@@ -351,6 +352,13 @@ void ZenithVK::Graphics::Renderer::requestScene(u32 sceneId) noexcept {
     m_scenes.Request(requested);
 }
 
+void ZenithVK::Graphics::Renderer::requestSurfaceResize(int width, int height) noexcept {
+    if (width <= 0 || height <= 0) return;
+    m_pendingSurfaceWidth.store(width, std::memory_order_release);
+    m_pendingSurfaceHeight.store(height, std::memory_order_release);
+    m_hasPendingSurfaceResize.store(true, std::memory_order_release);
+}
+
 void ZenithVK::Graphics::Renderer::runFrames() {
     using Clock = std::chrono::steady_clock;
     constexpr u32 SURFACE_CHECK_INTERVAL = 30;
@@ -422,6 +430,39 @@ void ZenithVK::Graphics::Renderer::runFrames() {
                                     latencyMs + switchMs,
                                     requestedScene == SceneId::Stress
                                             ? m_config.stressScene.objectCount : 0u,
+                                    static_cast<unsigned long long>(m_swapchainRecreations));
+                continue;
+            }
+        }
+        if (m_hasPendingSurfaceResize.exchange(false, std::memory_order_acq_rel)) {
+            const VkExtent2D requested{static_cast<u32>(m_pendingSurfaceWidth.load(std::memory_order_acquire)),
+                                       static_cast<u32>(m_pendingSurfaceHeight.load(std::memory_order_acquire))};
+            if (requested.width == 0 || requested.height == 0 ||
+                (requested.width == m_lastSurfaceExtent.width &&
+                 requested.height == m_lastSurfaceExtent.height)) {
+                // Duplicate or degenerate request: keep the generation untouched.
+            } else {
+                __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
+                                    "Surface resize: requested=%ux%u previous=%ux%u; rebuilding "
+                                    "swapchain resources",
+                                    requested.width, requested.height, m_lastSurfaceExtent.width,
+                                    m_lastSurfaceExtent.height);
+                const auto resizeStart = Clock::now();
+                const glm::vec3 cameraPosition = m_scene ? m_scene->GetCameraPosition() : glm::vec3(0.0f);
+                const glm::vec3 cameraForward = m_scene ? m_scene->GetCameraForward() : glm::vec3(1.0f, 0.0f, 0.0f);
+                if (!recreateSwapchain(m_scenes.Active())) {
+                    __android_log_print(ANDROID_LOG_ERROR, Util::VULKAN_LOG_TAG,
+                                        "Surface resize failed: swapchain resources could not be rebuilt");
+                    break;
+                }
+                if (m_scene) m_scene->SetCameraPose(cameraPosition, cameraForward);
+                const double resizeMs = std::chrono::duration<double, std::milli>(
+                        Clock::now() - resizeStart).count();
+                __android_log_print(ANDROID_LOG_INFO, Util::VULKAN_LOG_TAG,
+                                    "Surface resize done: %ux%u scene=%u elapsed=%.1f ms "
+                                    "generations=%llu",
+                                    m_lastSurfaceExtent.width, m_lastSurfaceExtent.height,
+                                    static_cast<unsigned>(m_scenes.Active()), resizeMs,
                                     static_cast<unsigned long long>(m_swapchainRecreations));
                 continue;
             }

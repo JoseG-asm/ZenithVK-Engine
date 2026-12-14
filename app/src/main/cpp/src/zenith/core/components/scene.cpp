@@ -803,6 +803,18 @@ ZenithVK::Graphics::Renderable* ZenithVK::Graphics::Scene::GetObject(const std::
     return it == m_renderablesMap.end() ? nullptr : it->second.get();
 }
 
+glm::vec3 ZenithVK::Graphics::Scene::GetCameraPosition() const {
+    return m_cameraController != nullptr ? m_cameraController->GetPosition() : glm::vec3(0.0f);
+}
+
+glm::vec3 ZenithVK::Graphics::Scene::GetCameraForward() const {
+    return m_cameraController != nullptr ? m_cameraController->GetForward() : glm::vec3(1.0f, 0.0f, 0.0f);
+}
+
+void ZenithVK::Graphics::Scene::SetCameraPose(glm::vec3 position, glm::vec3 forward) {
+    if (m_cameraController != nullptr) m_cameraController->lookAt(position, position + forward);
+}
+
 ZenithVK::Graphics::Camera* ZenithVK::Graphics::Scene::cameraFor(EntityID id) {
     if (auto* local = m_cameras->Get(id)) return local;
     return m_defaultCamera ? m_cameras->Get(*m_defaultCamera) : nullptr;

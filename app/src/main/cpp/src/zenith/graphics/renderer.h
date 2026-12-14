@@ -33,11 +33,15 @@ namespace ZenithVK::Graphics {
         ~Renderer();
 
         void renderer();
+        /// Scene id the renderer has actually published; queried by the editor UI.
+        [[nodiscard]] u32 getActiveScene() const noexcept { return static_cast<u32>(m_scenes.Active()); }
 
         /// Virtual joystick state forwarded from the Android input thread: left stick moves, right
         /// stick looks. The values are normalized offsets; CameraInput carries them to the render
         /// thread, so the callback never touches scene state directly.
         void onSticks(float leftX, float leftY, float rightX, float rightY);
+        /// Requests a surface-extent change. Safe from the Android thread; applied on the render thread.
+        void requestSurfaceResize(int width, int height) noexcept;
         /// Clears both sticks, used on cancel, pause and focus loss.
         void resetSticks();
 
@@ -70,6 +74,11 @@ namespace ZenithVK::Graphics {
         SceneManager m_scenes;
         // Nanoseconds of the last accepted switch request, measured on the requesting thread.
         std::atomic<long long> m_sceneRequestNanos{0};
+        std::atomic<int> m_pendingSurfaceWidth{0};
+        std::atomic<int> m_pendingSurfaceHeight{0};
+        std::atomic<bool> m_hasPendingSurfaceResize{false};
+        // Extent of the generation currently alive, to ignore duplicate or zero-size requests.
+        VkExtent2D m_lastSurfaceExtent{};
         // First successful frame after a switch, to report time-to-first-submission.
         std::chrono::steady_clock::time_point m_switchCompletedAt{};
         bool m_logFirstFrameAfterSwitch = false;

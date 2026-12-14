@@ -24,6 +24,14 @@ void ZenithVK::Core::Engine::resetSticks() {
 
 void ZenithVK::Core::Engine::requestScene(u32 sceneId) {
     m_applicationInstance->requestScene(sceneId);
+}
+
+void ZenithVK::Core::Engine::requestSurfaceResize(int width, int height) {
+    m_applicationInstance->requestSurfaceResize(width, height);
+}
+
+u32 ZenithVK::Core::Engine::getActiveScene() const {
+    return m_applicationInstance->getActiveScene();
 }ZenithVK::Core::Engine::~Engine() {
     // here cleanup engine resources
     m_applicationInstance->onCleanup();
