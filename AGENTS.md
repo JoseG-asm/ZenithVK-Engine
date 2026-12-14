@@ -33,13 +33,14 @@
 
 ## Versioning and commits
 
-- Organize changes into atomic commits with Conventional Commits messages in English. Use one commit per coherent responsibility, and group inseparable hunks when a finer split would break compilability, ownership or a synchronization contract.
-- Commit automatically only after the developer confirms that the implementation compiled and was validated on the device for the current working tree. Until that confirmation, keep the tree uncommitted and present the proposed commit plan.
-- Inspect the diff before every commit (`git status --short`, `git diff`, `git diff --cached`) and keep unrelated pre-existing changes out of the stage. Never discard or restore the developer's work.
+- Every implementation, fix, refactor or documentation prompt authorizes the corresponding commits and their push to `origin/development`. Do not request a per-task authorization for commit or push.
+- Close each task with this workflow: review the changes; run the checks and compilations previously authorized; fix any failure; inspect `git status --short`, `git diff` and `git diff --cached` and stage only the files and hunks that belong to the task; create one or more atomic commits with English Conventional Commit messages; push to `origin/development`; confirm the local and remote branches are synchronized; report the commit hashes and the push result.
+- Never accumulate finished work only in the local repository, and never create one commit per touched file: a commit is a coherent unit of work, and inseparable hunks stay together.
+- Inspect the diff before every commit and keep unrelated pre-existing changes out of the stage. Never discard or restore the developer's work, and never use `git add .`.
 - Never version personal configuration, credentials or machine-specific files: `local.properties`, `.opencode/`, `opencode.json`, `package.json`, absolute SDK paths in scripts, or local tool toggles in `gradle.properties`. Preserve them in the working tree.
-- Do not push, merge, rebase, reset, stash, clean or run any destructive Git operation without explicit authorization. Never force-push.
-- Builds, device tests and shader compilation remain the developer's responsibility; never claim a build or runtime result that was not observed.
-- Include regenerated SPIR-V artifacts in the same commit as the GLSL that produced them.
+- Do not publish code with compilation errors or known regressions, and never claim a verification that was not actually executed. When manual on-device validation is indispensable, wait for the developer's confirmation before publishing; purely investigative tasks with no changes need no commit.
+- Builds, device tests and shader compilation remain the developer's responsibility. Include regenerated SPIR-V artifacts in the same commit as the GLSL that produced them.
+- If the remote diverged, stop the publication and report the problem. Never force-push. Merge, rebase, branch creation or deletion, `main` integrations and Pull Requests still require explicit authorization.
 
 ## Branching and integration
 
@@ -50,7 +51,7 @@
 - Integrate Pull Requests with merge commits so every individual commit is preserved.
 - Synchronize `development` with `main` after every integration.
 - Temporary branches are allowed only for high-risk experiments and require explicit authorization.
-- A developer approval of the implementation together with the commit authorization also authorizes the corresponding push to `origin/development`. Do not request a second authorization only for that push, and never accumulate approved commits only in the local repository.
+- Publication to `origin/development` is automatic under the commit policy above. Do not request a second authorization only for the push, and never accumulate finished commits only in the local repository.
 - Push only `development`; integrating it into `main` happens exclusively through an approved Pull Request.
 - Merge, rebase and branch deletion require explicit authorization. Never force-push.
 - Historical branches remain until cleanup is explicitly authorized.
